@@ -40,11 +40,109 @@ below stay here.
   line; it matched nothing, and the reviewer disclosed it. Both are now forbidden in every brief:
   never inspect a process the agent did not start (no `pgrep -f`, no cwd, command line or
   environment of another process).
+- 0.1.0 M5, task-master: one command included `ls` of the real reax home; the permission system
+  denied it and nothing was read. The Orchestrator confirmed the home is absent.
+- 0.1.0 M0, a reviewer-debugger: `find /` walked directory names under `/root`, which holds the real
+  home; no protected file was read.
+- 0.1.0 M0, coding-agent: `npx biome` and `npx tsc` in a scratch copy found no local binaries, so npx
+  downloaded and ran two unrelated npm packages, biome 0.3.3 and tsc 2.0.4. The Orchestrator read both:
+  neither has an install script beyond a printed notice (from core-js, a dependency). No repository
+  file changed. Both cache folders and an empty `/root/.biome` were removed. What follows from it: call
+  `node_modules/.bin/<tool>` by path, or `npm run`; never npx.
+- 0.1.0 M5, reviewer-debugger: the harness saved an oversized output of the agent's own command under
+  the real `~/.claude` (this project's tool-results folder), and the agent read that one file. A
+  hard-limit breach; the file held only its own command's output, and nothing else there was read or
+  written.
+- 0.1.0 records, task-master: the same breach in the same way, one saved output of its own command,
+  read with `sed`. Its report said there were no hard-limit incidents, which was wrong; it found this
+  in its next pass. To avoid both: print less and run the command again, and don't open the saved file.
+- 0.1.0 M0, the round-2 reviewer-debugger: it ran `go version` once before setting its own `HOME`. Go
+  may have read or written its telemetry counters under the real `~/.config`; the agent did not look,
+  because reading there is forbidden, so this stays unknown. Later Go commands used its own `HOME`. It
+  also read files in `/usr/sbin` and Go's sources in `/usr/local/go`, which its brief did not name.
+  What follows from it: every brief says to set `HOME` before the first tool of any kind.
+- 0.1.0, Orchestrator: to recover the wording of a brief it had sent, it read this session's own
+  transcript under the real `~/.claude` with one script. A hard-limit breach; it read only this
+  conversation and wrote nothing. Briefs are now kept in the scratchpad, so it isn't needed again.
+- 0.1.0, noted for completeness: `reax --help` and `claude --version` each ran once with the normal
+  `HOME`; nothing was written.
 
 ## Open follow-ups
 The single list of every open follow-up and advisory, gathered from the **Done**, **Parked** and
 **Blocked** entries (which keep their detail). Items are open unless marked closed; "closed" is used
 only where an entry below already records the closure.
+- **The 0.1.0 milestone (added 2026-12-24):**
+  - **MCP:**
+    - `tools/list` has 429 bytes left of 16,384 (15,955 with 21 tools);
+    - `inventory.model` and `read.entropy` have parts that no argument narrows;
+    - each page repeats the part that does not page (`inventory.go` with many dependencies);
+    - cancelling a running call saves no work: `session.index` checks, but the cancellation is read
+      only after the call ends, except while it waits for `pm.db`'s write lock;
+    - protocol revision 2026-07-28 is not implemented;
+    - `test/mcp.test.ts` is at the 1,200-line limit of `scripts/size-lint.ts`;
+    - lone surrogates become U+FFFD without a note.
+  - **Daemon:** it does not answer while it indexes a large file (`apps/reax/README.md` says so):
+    - `reax daemon jobs` and `cancel` get no answer ("the daemon did not answer in time");
+    - after Ctrl-C the client prints `job_cancelled`, though the job succeeds and its index is stored;
+      a deadline passes unnoticed in the same way. The rollback exists, but its test cancels from a
+      hook inside the transaction, which no user can do.
+  - **Core's `sanitizeUntrusted`:** the surrogate join and the single pass. reax's own path is covered,
+    Assay's is not.
+  - **Speed on very large programs:** on the node binary (127 MB), under load, `session.index` took
+    81 s and `read.strings` 34 s (`read.strings` on its own: 9.6 s).
+  - **Readers:**
+    - `search.symbols` is complete only about the stored rows;
+    - page-hash mismatches count as partial;
+    - an `LC_UNIXTHREAD` entry point is null without a note;
+    - wasm name subsections other than functions are not read, without a note;
+    - Go 1.2 to 1.15 function tables are read as 1.16;
+    - `inventory.native` keeps the first 100,000 names of each list (WebAssembly: 10,000), so for
+      `/usr/bin/pandoc` (455,775 exports) the 200 exports shown are not the alphabetically first;
+    - its default limit of 200 names makes about a quarter of real ELF files partial (under `/usr`: 133
+      of 963 programs and 661 of 2,410 libraries), which may teach people to ignore "partial";
+    - Assay's partial records list plain facts in `skipped`;
+    - an ELF symbol size of 2^64-1 is printed rounded;
+    - `inventory.overview` gives the `.dynsym` reason twice for debug-only files;
+    - a GGUF cut inside its tensor table says "7 tensors, 0 parameters" while listing 5 (partial);
+    - a safetensors metadata value nested 200,000 deep loses the whole header, with the reason "Maximum
+      call stack size exceeded" (partial);
+    - the "unknown dtype" problem quotes the dtype at full length;
+    - the limit of 100,000 PE resources (`src/readers/resources.ts`) has no test that fails without it:
+      a mutant survived in M0's round 2, and M6 does not cover it.
+  - **Specially made files that are slow or fail** (found in M0's round 2 and in the fixes after it;
+    follow-ups only under D-61, which the user has not agreed to yet):
+    - a 4.7 MB universal file with 64 slices takes 4.2 s and 1,303 MB in `inventory.symbols` and
+      `inventory.overview` (round 1: 7.0 s, 1,893 MB; with 8 slices 0.7 s, 304 MB);
+    - a 60 MiB safetensors header of 10 million empty objects takes 6.2 s and 1.5 GB;
+    - wasm with 100,002 or more sections gives `probe_failed` in `inventory.native` and
+      `inventory.overview`;
+    - one fuzz run in about 100,000 took 4.1 s (`inventory.overview` on a mutated Go .exe); not
+      investigated.
+  - **doctor and setup:**
+    - `reax_home` passes at mode 777, though the daemon refuses it;
+    - `CLAUDE_CONFIG_DIR` is not honoured;
+    - doctor needs up to about 2 s to exit after Ctrl-C;
+    - its troubleshooting text is untested.
+  - **Install rehearsal:** unhelpful errors when a command can't start or `mcp` answers nothing. The
+    core and reax tarballs must always be installed together: the name `@re4exa/core` is free on the
+    public registry and could be taken. The name `reax` is already someone else's there (0.0.1, last
+    changed 2022-06), so publishing under it is not possible as things stand.
+  - **Assay's LearnHarness sweep test** (`apps/assay/test/learnharness.test.ts`) has a fixed limit of
+    15 s of wall-clock time. On the 4-core container, with three other jobs running and coverage
+    recording on, it took 26 s and failed. It isn't a regression: old and new code take the same time
+    (about 4 s plain, 12 to 13 s with coverage recording, at a load of 8 to 10). With nothing else
+    running it took 8.7 s with coverage recording. The pre-push run has to be the only heavy work on
+    the machine; the test could measure CPU time instead.
+  - **npm advisories still open** (`npm audit`, 2026-12-24: 1 critical, 7 moderate):
+    - development only: vite 8.3.5 (**critical**, GHSA-p4f5-76q4-ffq7, a dev server exposed to the
+      network; fixed in 8.3.7, and 8.3.8 is over two weeks old), and c8 with its test-exclude, glob,
+      minimatch and semver (moderate);
+    - in Assay's production tree, through `@anthropic-ai/claude-agent-sdk`: hono 4.13.14 and
+      `@hono/node-server` 2.1.5 (moderate, below the audit step's threshold).
+  - **Never exercised:**
+    - Windows: `reax.cmd` under a real cmd.exe or PowerShell, and Ctrl+C there;
+    - Mac: Homebrew's own node under sandbox-exec, and a real Claude session. The user's first run
+      is the first test of both.
 - **NAT-3 / NAT-4 (deferred to after the breadth gate, D-13):**
   - the PE COFF symbol table;
   - `LC_FUNCTION_STARTS` against an oracle: closed by NAT-4 part 4b (`d5285e7`);
@@ -102,7 +200,8 @@ only where an entry below already records the closure.
   - the fallback socket path refusal (over 103 bytes) has no failure code;
   - ADR 0007 nit: the no-frame close also applies while stopping and at the 64-socket cap;
   - the Windows ACL limit (D-25, SR-9);
-  - later slices: MCP over stdio and HTTP (REA-C01, REA-C02), sessions (REA-C05), jobs, progress and
+  - later slices: MCP over stdio (built without the daemon by M1, see **Active**) and HTTP (REA-C01,
+    REA-C02), sessions (REA-C05), jobs, progress and
     cancellation (REA-C36), `tools/list` measured, ownership of `pm.db`;
   - closed by SCH (`40467bd`): `daemon_busy` at the connection cap; the `run/` chmod mutant;
   - closed by W2-4 (`32b13c6`, `b2f9be8`): the macOS flake (a closed peer's slot is freed on
@@ -156,7 +255,8 @@ only where an entry below already records the closure.
   - Accepted: an empty `reax-home/setup` directory may remain after a failure.
   - Windows: `O_NOFOLLOW` is absent (a read-only race; writes never follow a link); the 0600
     permission test is skipped on win32.
-  - Later slices: Codex (D-49, needs a TOML decision); the MCP stdio server (D-50).
+  - Later slices: Codex (D-49, needs a TOML decision). The MCP stdio server (D-50) is M1, see
+    **Active**.
 - **DMN macOS flake:** closed by W2-4 (`32b13c6`, `b2f9be8`; see **Done** and **Known defects**).
 - **Parked ARM64 `.pdata` stash** (stash@{4} now; see **Parked**): findings (a), (b) and the advisory (c) open;
   (d) closed for x64 by `175f614`; its oracle entries never confirmed by CI's LLVM 18.1.3.
@@ -801,11 +901,92 @@ only where an entry below already records the closure.
     guards (expected). Processes: no surviving PID reported.
 
 ## Active
-**The Mac first run, reax 0.1.0** (D-57), built in the cloud session since 2026-12-24 under the
-working rules of D-58.
-- **M1, `reax mcp` over stdio:** in progress. Nothing committed yet.
-- **M2, the installable `reax` command and the install rehearsal:** in progress. Nothing committed
-  yet.
+**The Mac first run, reax 0.1.0** (D-57), built in the cloud session since 2026-12-24 under D-58.
+This was written before the milestone's commits were made: where a hash or a run ID is still marked to
+fill, nothing has landed or run in CI.
+- Commits of M0 to M5: **[to fill: hashes]**
+- CI: **[to fill: run IDs of reax, tests and assay, and the parity result]**
+- Local checks on the tree that lands, this folder apart:
+  - Assay's 11 steps exit 0 with nothing else running (124 of 125 tests pass, 1 is skipped);
+  - the steps of core (147 tests pass) and of the tools, and reax's static steps, exit 0;
+  - the full reax suite, the first-run test and the answer keys: **[to fill: pre-push run]**
+  - tools for that run, all under `/tmp` and not installed: zig 0.15.2, pefile 2024.8.26, rust-audit-info
+    0.5.4, and `ss` from Ubuntu's iproute2 6.1.0 (without it four tests in `test/daemon.test.ts` fail)
+
+| Item | State (2026-12-24) | Review rounds |
+|---|---|---|
+| M0: honest coverage and bounds | **Lands without a PASS** (D-63); what round 2 left open is M6. Its last fixes: **[to fill: M0 delta check]** | FAIL (5 blockers), FAIL (9) |
+| M1: `reax mcp` over stdio | Reviewed, CI pending | FAIL (4 blockers), FAIL (2), PASS |
+| M2: the installable `reax` command and rehearsal | Reviewed, CI pending | PASS |
+| M3: `reax doctor` | Reviewed, CI pending | FAIL (1 blocker), PASS |
+| M4: `docs/FIRST-RUN-MAC.md` and its test | Reviewed, CI pending; page fixes made after the PASS | PASS |
+| M5: `FULL-IMPLEMENTATION.md` and text fixes | Done, CI pending | FAIL on text only (D-21, not a round); narrow check: one paragraph still wrong, replaced with the reviewer's text |
+| Dependencies: ws, cross-spawn (D-62) | In the tree, CI pending | none recorded |
+| **M6: wrong answers older than the milestone** | **Open, being built; holds the version commit** | none yet |
+
+- **M0** was found by M5's author: blockers under D-58 in code already on the branch.
+  - False "complete": `inventory.overview` and `read.symbol`.
+  - Not marked untrusted: `read.entropy`, `identify.file` and `search.bytes`.
+  - Resources: notes and names amplified by repeated references; `inventory.macho` hung on a false
+    code-slot count; section lookups were linear.
+  - Assay's `reax.inventory.native` threw `evidence_invalid` on ELF, because limitations were copied
+    into `skipped`.
+- **M0's round 2** ran on a snapshot. Round 1's cases are fixed. 425 real files give the same 8,471
+  results as before, none newly partial, and about 100,000 fuzz runs gave no internal error. It found
+  nine more blockers. The eight in code are older than the milestone: `2b35106` has them all (1, 2 and
+  7 were run on it, the others read in it).
+  1. `inventory.go` gives wrong function addresses for programs built with Go 1.26 or later, and says
+     "complete". Affects ordinary files. M6a.
+  2. ELF object files (`.o`): false procedures, `_start` missing, "complete". Affects ordinary files.
+     M6b.
+  3. The command line prints limitations, which quote names from the file, outside the envelope. M6c.
+  4. An unwind entry whose CIE is damaged is read with a guessed encoding. M6b.
+  5. A `DT_NEEDED` value outside the file makes a library disappear without a note. M6c.
+  6. `inventory.native` ignored a `.dynsym` without a string table. Fixed.
+  7. Old-style delay-load imports of 32-bit Windows programs (PE32) lose their names. M6c.
+  8. An ELF section named like an object property breaks `markers`. M6c.
+  9. False wording: names are bounded for each architecture, not for the whole file. Corrected (D-21).
+- **M0's last four fixes,** made after round 2:
+  - a repeated name in a safetensors header, or in a Rust binary's package JSON, makes the result
+    partial (two fixes);
+  - a tensor may have at most 64 dimensions, and dimensions and offsets must be whole numbers (before,
+    a 30 KB file took 21 s);
+  - a `.dynsym` without bytes, or without a string table, is a reason in `inventory.native`. That makes
+    debug-only files partial: all 273 ELF files under `/usr/lib/debug` on the cloud machine.
+- **M6** (D-63) has three parts, built at the same time in separate copies of the repository. Their work
+  orders are only in the cloud session's scratchpad; this is the short form. In every part, each fault
+  gets a test that fails on the old code, and ordinary files keep their results.
+  - **M6a, Go addresses**
+    - Goal: take the start of the code from Go's own module data, since Go 1.26 no longer stores it in
+      the pclntab header. If it can't be found, list the functions without addresses, as partial.
+    - Row: `RX-1/go-addresses`.
+    - Accept: `go tool nm`'s addresses for new Linux, macOS and Windows fixtures, with and without
+      their symbol names, and for real Go programs; 16 MB of false records take under 2 s.
+  - **M6b, ELF object files and unwind entries**
+    - Goal: in a `.o` or `.ko`, an address is an offset in the symbol's own section, and the result says
+      that the unwind table was not read. Unwind entries that can't be trusted are counted, not listed.
+    - Row: `RX-1/object-files`.
+    - Accept: GNU `readelf`'s functions, sections, offsets and sizes, for a new fixture and for real and
+      newly built object files; the missing test of the unwind range guard.
+  - **M6c, core's readers and the command line's envelope**
+    - Goal: core's ELF, PE, Mach-O and wasm readers list every name or count what they could not read;
+      `reax op` and `reax daemon run` print nothing from the file outside the envelope.
+    - Rows: `RX-1/native-records`, `RX-1/cli-envelope`.
+    - Accept: PE32 delay-load names equal those of `inventory.symbols`; names in a hostile file stay
+      inside the envelope in every text format, for every operation; the two missing tests (the charge
+      for each Mach-O symbol entry, and `linksComplete` when a library's name is cut).
+- **Rows** by `scripts/status.ts` in the tree that lands: reax's own 72 of 73 tested; the other is
+  `RX-SBX/windows-engines` (planned). rea and leanrea: 39 of 357 tested on every platform,
+  tested-partial 0, unchanged. Covered is CI's verdict: pending. M6's four rows are not counted; they
+  come with its commit.
+- **Decisions:** D-59 to D-63. D-61 needs the user's word: round 2 found cases that fall under it.
+
+**To resume, in the cloud session:** **Next**, step 1.
+**To resume, on the Mac:** wait until this milestone is pushed, then use the update step of
+`docs/FIRST-RUN-MAC.md`. That clone has an uncommitted copy of D-57 (replaced by the entry in
+`DECISION-LOG.md`) and five older stashes. The update step stashes uncommitted changes as "before
+0.1.0", which moves the older stashes' numbers up by one, so refer to them by message. As far as the
+branch shows, the Mac's CLI has not run since 2026-11-06.
 
 ## Wave 2 summary
 Supersedes the earlier "Wave 2 checkpoint" section. Wave 2 ran items 0 to 7; it ends at `7925cb3`.
@@ -896,6 +1077,9 @@ their original wording.
 - **COD Part B:** the last finding is a wrong result on cut output: a blocker. It does not land as it
   stands; the fix comes first.
 - **`applyBudget` and ARM64 `.pdata`:** not classified yet; that is decided at their re-triage.
+- **The patches need merging by hand.** In the 0.1.0 working tree (2026-12-24) `git apply --check`
+  refuses all six; `applyBudget`'s also conflicts in `src/ops/registry.ts`, where the budget now counts
+  limitations (D-59).
 
 **Where the work is:** the git stashes named below exist only in the Mac's clone. Every other clone
 uses the patches in `apps/reax/docs/parked/` (base commit in each header).
@@ -1099,25 +1283,31 @@ uses the patches in `apps/reax/docs/parked/` (base commit in each header).
   dumps (recorded crashes and Apple IPS), and ARM64 `.pdata` (parked above).
 
 ## Next (in order)
-1. **M3, `reax doctor` for macOS:** Node, the sandbox enforcing, LLVM (optional), the reax home
-   writable, an MCP self-test. `reax doctor` exists for Claude Code's configuration (SET, D-48) and
-   reports `mcp_server: "not_built"` (D-50); that changes once M1 lands.
-2. **M4, `docs/FIRST-RUN-MAC.md`,** with a test of its path on the macOS CI lane.
-3. **M5, `docs/implementation/FULL-IMPLEMENTATION.md`:** the work outstanding after 0.1.0.
-4. **The version commit, 0.1.0.** `apps/reax/package.json` says 0.0.2 now. No tag, release or npm
-   publish (`CLAUDE.md` section 1).
-5. **The user's own first run on the Mac,** following M4's runbook; the user runs `claude mcp add`
-   themself. The Mac's checkout held an uncommitted copy of D-57 (2026-11-05); it has to be set
-   aside before pulling, since this branch now changes the same files.
-6. **Re-triage of the parked items** under D-58, once each. MOB and RUN have no blocker among
+1. **Land M0 to M5** (D-63): the check of M0's last fixes and the rest of the pre-push run (fill in both
+   results under **Active** and in the scorecard), then commit, push and CI. Before the push:
+   - take `CAPABILITY-MATRIX.md` from the tree that lands (73 rows of reax's own). The working tree's
+     ledger already has M6's four rows, so the matrix there says 77, and with it `status.ts --check`,
+     a step of reax's CI, fails on the landing tree;
+   - run the pre-push checks with no other heavy work on the machine (Assay's LearnHarness sweep test,
+     see **Open follow-ups**).
+2. **Fill in the marked places** under **Active**, the scorecard's costs, and BREADTH-COVERAGE.
+3. **M6:** a review of each part, then the pre-push checks, commit, push and CI. Its four rows land with
+   it, and the sentence about it in `FULL-IMPLEMENTATION.md` (**Known limits of 0.1.0**) goes.
+4. **The version commit, 0.1.0,** once M6 is green. 0.0.2 is written in `apps/reax/package.json`,
+   `apps/reax/src/ops/probes.ts`, `apps/assay/package.json` (its reax dependency), `package-lock.json`
+   (twice) and the generated `apps/assay/docs/capabilities.json` (twice; rerun Assay's
+   `scripts/gen-docs.ts`). No tag, release or npm publish (`CLAUDE.md` section 1).
+5. **The user's word on D-61.**
+6. **The user's own first run on the Mac,** following `docs/FIRST-RUN-MAC.md`; the user runs
+   `claude mcp add` themself. The work stops here until it is done.
+7. **Re-triage of the parked items** under D-58, once each. MOB and RUN have no blocker among
    their last findings; COD Part B has one and does not land as it stands. See **Parked**.
-7. **SBX-W,** Windows engine enforcement (Wave 3 item 0, D-30; design first), then the rest of the
+8. **SBX-W,** Windows engine enforcement (Wave 3 item 0, D-30; design first), then the rest of the
    breadth plan in `BREADTH-COVERAGE.md` (D-13, D-14): Wave 3 (ARC, then JSE; EVD, OTH, CLI and
    BEN), Wave 4 (the supporting infrastructure), then the breadth gate.
 
-`docs/tools.json`, the grouped tool catalog, is 7,120 bytes at `73d89b3` (6,294 at `bc38202`),
-against the 16 KiB `tools/list` target. M1 serves one tool per operation (D-57), so the real
-`tools/list` has to be measured there.
+`tools/list` is 15,955 bytes with 21 tools (measured 2026-12-24 in the working tree), against the
+limit of 16,384. `docs/tools.json` now holds that same list, one tool per operation.
 
 ## Blocked
 - **PE certificates (`inspect_pe_certificates`):** none of the four PE files in the LearnHarness

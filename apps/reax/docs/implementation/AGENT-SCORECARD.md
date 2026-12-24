@@ -51,3 +51,16 @@ rows for Waves 1 and 2 and W3-0a were written on 2026-12-24 from `EXECUTION-STAT
 | Item | Rounds to PASS | Findings per round | Escaped defects | Hard-limit incidents | Over budget | Wall time and tokens |
 |---|---|---|---|---|---|---|
 | W3-0a: bounded execution (`6f98014`, `a781347`) | 3 FAILs; split by the user (D-55): parts 1-3, 5 and 6 landed after a narrow re-check PASS; part 4 (`applyBudget`) parked | R1: code, text. R2: code. R3: code, test | none recorded | none | none by the recorded times | C1 ~27 min / 171k; C2 ~14 / ~60k; C3 ~15 / ~95k; R1 ~12 / 90k; R2 ~8 / 83k; R3 ~9 / 61k; the re-check and the landing not itemised |
+
+## The 0.1.0 milestone (in progress; the three closing lines come at its end)
+Reviewed locally, CI pending; M0 lands without a PASS (D-63). **Costs: [to fill: wall time and tokens
+per agent].** Where the class of a finding was not recorded, only the number of blockers is given.
+
+| Item | Rounds to PASS | Findings per round | Escaped defects | Hard-limit incidents | Over budget | Wall time and tokens |
+|---|---|---|---|---|---|---|
+| M0: honest coverage and bounds | no PASS: 2 FAILs; lands by D-63, with the seven blockers still open moved to M6. Check of the last four fixes: [to fill: M0 delta check] | R1: 5 blockers. Found while fixing: code (repeated names dropped while the result said complete). R2: 9 blockers: code (8), text (1); also test (four guards that no test fails without) | the item is itself one: false "complete", unmarked text and unbounded reads that the NAT reviews missed (code; found by M5's author). 8 more, by R2: its code faults are all older than the milestone, so R1 missed them (code) | 3: a reviewer's `find /` walked names under `/root`; the coding-agent's `npx` downloaded and ran two unrelated packages; the R2 reviewer ran `go version` before setting its own `HOME` | not recorded | to fill |
+| M1: `reax mcp` | 3 | R1: 4 blockers. R2: 2 blockers. R3 PASS | none so far | none recorded | not recorded | to fill |
+| M2: `reax` command, rehearsal | 1 | R1 PASS | none so far | none recorded | not recorded | to fill |
+| M3: `reax doctor` | 2 | R1: 1 blocker. R2 PASS | 1, found while recording: `RX-DOCTOR/failures` had no `[+…]` test (test; since added) | none recorded | not recorded | to fill |
+| M4: runbook and its test | 1 | R1 PASS, then page fixes | none so far | none recorded | not recorded | to fill |
+| M5: `FULL-IMPLEMENTATION.md` | 1 review: FAIL on text only (D-21, not a round), then a narrow check: one paragraph still wrong, replaced with the reviewer's text | R1: text. Narrow check: text (the end of the README's "Jobs" paragraph) | none so far | 3: `ls` of the real reax home by task-master (denied); the reviewer, and task-master in the records pass, each read one of their own outputs that the harness had saved under the real `~/.claude` | not recorded | to fill |

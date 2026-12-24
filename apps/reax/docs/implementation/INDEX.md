@@ -12,6 +12,9 @@ checkpoint without re-analysing the repository. Start with `EXECUTION-STATE.md`.
 | [BREADTH-COVERAGE.md](BREADTH-COVERAGE.md) | Every component and supporting subsystem: status, evidence, gaps, next package; the waves | ledgers, tests, CI parity report |
 | [MISSING-CAPABILITIES.md](MISSING-CAPABILITIES.md) | Every capability row not yet tested, by component, with a check against the ledger | `../ledger/parity/` |
 | [CAPABILITY-MATRIX.md](CAPABILITY-MATRIX.md) | Rows, tests and weak points per component (**generated** by `scripts/status.ts`) | `../ledger/` |
+| [FULL-IMPLEMENTATION.md](FULL-IMPLEMENTATION.md) | In plain words: the known limits of 0.1.0, the work outstanding after it with a proposed order, and the benchmark checks A1 to A9 | the matrix, `BREADTH-COVERAGE.md` and `../ledger/` |
+| [AGENT-SCORECARD.md](AGENT-SCORECARD.md) | Review rounds, findings and costs per item | itself |
+| [ADVISOR-HANDOFF.md](ADVISOR-HANDOFF.md) | How the work is run, for a conversation that takes over | `CLAUDE.md` and `EXECUTION-STATE.md` |
 
 Other registers live where they already are, rather than in copies here:
 
@@ -24,6 +27,7 @@ Other registers live where they already are, rather than in copies here:
 | Architecture and phases | `../plan.md` |
 | Engine choices and licences | `../engine-research.md` |
 | Operation reference (generated) | `../operations.md`, `../tools.json` |
+| The user's first run on a Mac | `../FIRST-RUN-MAC.md` |
 
 **Rules.** A component counts as done only when its tests pass in CI on every platform its rows
 name. Nothing here is marked done by hand: the matrix is generated, and per-row status comes from

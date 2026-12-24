@@ -9,11 +9,10 @@ and where everything is. It holds no counts: take every number from the files na
   coding-agent and reviewer-debugger. It builds the current milestone itself (D-57).
 - **Before that** the builder was a Claude Code CLI session on the user's MacBook, in `~/RE4exa`, and
   the cloud session only advised: it checked the CLI's pasted reports against the repository and
-  gave the user the next command. Work left uncommitted on the Mac (its copy of D-57) and its git
-  stashes are not visible from here.
-- **One builder at a time.** If the Mac CLI works on the branch again, it first sets its uncommitted
-  copy of D-57 aside (the `DECISION-LOG.md` entry replaces it), then runs
-  `git pull --no-rebase origin claude/admiring-volta-uc87nj`.
+  gave the user the next command. The Mac still has uncommitted work and git stashes that are not
+  visible from here: see `EXECUTION-STATE.md`, **Active**.
+- **One builder at a time.** If the Mac CLI works on the branch again, it starts with the update step
+  of `FIRST-RUN-MAC.md`, which stashes uncommitted changes and pulls.
 - **The user** answers questions and runs the steps agents may not do: anything touching the real
   home folder, `claude mcp add`, and live runs with their own Claude account.
 - **The branch** is `claude/admiring-volta-uc87nj`. There are no pull requests.
@@ -27,16 +26,16 @@ and where everything is. It holds no counts: take every number from the files na
 | Breadth items and their status | `BREADTH-COVERAGE.md` |
 | Row counts (generated; never edited by hand) | `CAPABILITY-MATRIX.md` |
 | Per-item review history and costs | `AGENT-SCORECARD.md` |
-| Work outstanding after 0.1.0 | `FULL-IMPLEMENTATION.md` (not written yet; milestone item M5) |
+| Known limits of 0.1.0, work outstanding after it, benchmark checks A1 to A9 | `FULL-IMPLEMENTATION.md` |
 | Parked work | `apps/reax/docs/parked/*.patch`, each with its base commit; the findings are in `EXECUTION-STATE.md`, **Parked** |
-| The Mac first-run runbook | `apps/reax/docs/FIRST-RUN-MAC.md` (not written yet; M4) |
+| The Mac first-run runbook | `apps/reax/docs/FIRST-RUN-MAC.md` |
 | A visual status page for the user | the reax Readiness Report artifact, https://claude.ai/artifact/TD5Qbswhj4bRPETfcJC5vf |
 
 ## The current direction
-- **Milestone:** the Mac first run, reax 0.1.0 (D-57): M1 `reax mcp`, M2 the `reax` command and
-  install rehearsal, M3 `reax doctor`, M4 the runbook and its path test, M5
-  `FULL-IMPLEMENTATION.md`. Then the version commit, and stop for the user's own first run. Which
-  items are in progress is in `EXECUTION-STATE.md`, **Active**.
+- **Milestone:** the Mac first run, reax 0.1.0 (D-57). Its items M0 to M6, their review state and
+  how either side resumes are in `EXECUTION-STATE.md`, **Active**. Then the version commit, and stop
+  for the user's own first run.
+- **Waiting for the user:** D-61, what may hold the 0.1.0 release.
 - **Working style (D-58):** reviews fail only on blockers; reversible choices are decided without
   asking; each item has a 4-hour time box; low-risk changes get one review pass. The hard limits in
   `CLAUDE.md` §1 are unchanged.

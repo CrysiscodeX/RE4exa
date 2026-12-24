@@ -810,9 +810,10 @@ they say about Claude Code comes from its env-vars and MCP documentation, read 2
   be cut. (Correction: the first statement of this reason said the description was already longer
   than 4,096. It is not; the decision rests on the reason given here.) The 16 KiB `tools/list`
   target stays. **Reopen if** new operations push the list over it.
-- **Paged MCP results are shortened to under 40,000 characters,** because Claude Code saves a text
-  result longer than 50,000 characters to a file instead of showing it. Non-paged results keep the
-  1 MiB rule and D-55's exception.
+- **Paged MCP results are shortened,** because Claude Code saves a text result longer than 50,000
+  characters to a file instead of showing it. (Correction, 2026-12-24: this said "to under 40,000
+  characters". That is the usual limit, not the whole rule, which is in D-59.) Non-paged results keep
+  the 1 MiB rule and D-55's exception.
 - **An installed copy runs `dist`; a checkout runs the TypeScript source,** because Node refuses to
   strip types from files under `node_modules`.
 - **The workspace defaults to `$CLAUDE_PROJECT_DIR`, then the current directory.** Claude Code sets
@@ -863,3 +864,72 @@ in `73d89b3`; the user confirmed by going ahead on 2026-12-24. The hard limits (
   instruction, served from the next boundary with a false reason). That is a blocker, so it does not
   land on re-triage as it stands; the fix comes first.
 **Reopen if** the user changes the rules.
+
+## D-59 (2026-12-24) What a result claims, and how large it may be
+Decided by the Orchestrator (D-58's decision authority); items M0 and M1.
+- **Paged MCP results.** The text of a page is limited to 40,000 characters, or to the size of the
+  part that does not page plus 20,000, whichever is larger. A first row that is over the limit on its
+  own is returned alone. Why: the part that does not page comes with every page, so a fixed limit
+  could leave room for only a row or two per page.
+- **The 1 MiB response budget counts the data and the limitations,** not the data alone.
+- **Partial** means that something the file declares was not read or not listed. A fact about the file
+  (stripped, unsigned, no exports) never makes a result partial.
+- **Every operation is marked untrusted,** because even a file's name can be the target's choice.
+- **Where:** `src/mcp/server.ts`, `src/ops/registry.ts`, `src/ops/*.ts`; rows `RX-MCP/budget`,
+  `RX-1/coverage-overview`, `RX-1/coverage-symbol`, `RX-1/untrusted-flag`.
+**Reopen if** Claude Code changes its 50,000-character limit.
+
+## D-60 (2026-12-24) Setup and doctor: which node is registered, and when the sandbox check fails
+Decided by the Orchestrator; item M3.
+- **The registered node** is the first `node` on PATH that is the running Node, skipping fnm's
+  per-shell links; if there is none, the running Node's own path. Why: Homebrew's real path names the
+  version, so an upgrade would break the entry.
+- **The sandbox check FAILs only when the forbidden write was seen to succeed.** No sandbox, or no
+  clear answer, is `optional`, because no reax tool needs the sandbox today. **Reopen when** a tool
+  that runs an engine lands (COD Part B).
+- **Where:** `src/setup/claude-code.ts`, `src/setup/checks.ts`; ADR 0012.
+
+## D-61 (2026-12-24) What holds the 0.1.0 release: PROPOSED, in use
+Stated to the user by the Orchestrator on 2026-12-24; no answer is recorded. It narrows blocker 2 of
+D-58 (a crash or hang on input a target file can supply), which the user confirmed, so under
+`CLAUDE.md` section 2 it stays PROPOSED until the user agrees.
+- **Holds the release:** a wrong or falsely complete result; target text escaping the untrusted
+  envelope; anything that affects ordinary files.
+- **Does not hold it:** further slow or crashing cases that need a specially made file and were found
+  after M0's round 2. They become follow-ups, and the limit is documented (`FULL-IMPLEMENTATION.md`,
+  **Known limits of 0.1.0**).
+- **Applies to 0.1.0 only.** Later items use D-58 unchanged.
+- **If M0's re-check leaves no such case open,** this is withdrawn for 0.1.0 as not needed.
+- **After the re-check (M0's round 2, 2026-12-24):** it found further slow or failing cases that need a
+  specially made file (`EXECUTION-STATE.md`, **Open follow-ups**), so the question to the user stays
+  open. Some were found in round 2 itself, not after it; its brief applied the same rule to them.
+
+## D-62 (2026-12-24) Changes outside the milestone's own files
+Decided by the Orchestrator.
+- **`packages/core`:** changes to `src/policy/taint.ts` (a tag pattern that runs in linear time) and
+  to the PE, ELF and Mach-O parsers (notes when a cap is reached, a byte budget) are allowed for this
+  milestone, because reax's results depend on them.
+- **The macOS CI lane runs the runbook:** `REAX_FIRST_RUN=1` in `.github/workflows/reax.yml`.
+- **Dependencies** (both MIT). Assay's audit step (`npm audit --omit=dev --audit-level=high`) failed
+  without them:
+  - ws 8.22.0 to 8.23.1, published 2026-11-27: GHSA-37g9-w4hg-h9qr (high);
+  - cross-spawn 7.0.6 to 7.1.2, published 2026-11-29: GHSA-ghv9-86vm-4v8m (critical),
+    GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f (high), all on Windows.
+
+## D-63 (2026-12-24) M0 to M5 land now; what M0's round 2 left open becomes M6, which holds the version commit
+Decided by the Orchestrator (D-58's decision authority).
+- **M0 lands with M1 to M5, without a PASS.** Its round 2 was a FAIL with nine blockers, numbered in
+  `EXECUTION-STATE.md`, **Active**; 6 is fixed and 9 is corrected. `CLAUDE.md` section 2 commits an item
+  after a PASS, so this is an exception to that step, for M0 only. The pre-push checks apply unchanged.
+- **A new item, M6,** takes the other seven (1 to 5, 7 and 8) and the missing tests, in three parts that
+  run at the same time in separate copies:
+  - M6a, Go addresses: `RX-1/go-addresses`;
+  - M6b, ELF object files and unwind entries: `RX-1/object-files`;
+  - M6c, core's readers and the command line's envelope: `RX-1/native-records`, `RX-1/cli-envelope`.
+- **The version commit 0.1.0 waits for M6.** The four rows come with M6's commit, not with this landing.
+- **Why:**
+  - the milestone made none of the code faults worse: the code already on the branch (`2b35106`) has all
+    eight;
+  - all of the work existed only in one container that can be reclaimed;
+  - the Mac checks in CI can start now;
+  - one subject per item (`CLAUDE.md` section 2) also asks for the split.

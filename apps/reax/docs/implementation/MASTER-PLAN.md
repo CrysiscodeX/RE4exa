@@ -14,6 +14,9 @@ waves in `BREADTH-COVERAGE.md`: one first package per component, in this order:
    then JS (JSE); EVD, FMT (OTH), the rest of FW's rows (CLI) and BEN.
 4. **Wave 4:** the supporting infrastructure (FAIL, REL and the others), then the breadth gate.
 
+The 0.1.0 milestone (the Mac first run) goes ahead of SBX-W and the rest of Wave 3 (D-57). Its MCP
+server, `reax mcp`, runs without the daemon; DMN's MCP over HTTP and through the daemon stay as below.
+
 The rest of NAT-4 (the PE COFF symbol table, crash dumps, ARM64 `.pdata`) resumes after the gate.
 Where a wave runs a package before a dependency named in the table below, `BREADTH-COVERAGE.md`
 says how its first slice does without it (D-14). Component IDs there map onto the packages here:
@@ -46,6 +49,6 @@ COD = CODE, RUN = RT, MOB = MAN, OTH = FMT, JSE = JS, CLI = FW's rows, PM, SCH a
 | **CODE** | Disassembly, decompiling, xrefs, call graphs, navigation, annotations, comparison and diffing | C06, C08–C11, C15, LEAN-C08, C18, C26, C41, C42, C44, C45 | ENG, PM | Differential against a second engine where two exist |
 | **RT** | Runtime and devices, off by default: Frida, CDP and browser, Electron/V8, process capture, ADB, native UI, debuggers | C16, C18, C20–C22, C26, C43 | SBX, DMN | Zero runtime operations without explicit approval; cleanup after failures |
 | **SET** | Setup, doctor, update and uninstall for agent clients; the generated skill; leanrea's router as data; the six prompts; reference-source import; logging | C40–C42, C44, C46, LEAN-C01–C03, C06, C47, C48, T02 | DMN | Idempotent install and uninstall; existing client configuration left intact |
-| **BEN** | Benchmark validity A1–A9; the rea 6.8.0 and leanrea Tier 0 arms; context-overhead probe; MCP sizer | LEAN-C49–C59 | DMN, SET | A fair comparison with a pre-registered analysis |
+| **BEN** | Benchmark validity A1–A9 (defined in [FULL-IMPLEMENTATION.md](FULL-IMPLEMENTATION.md#the-benchmark)); the rea 6.8.0 and leanrea Tier 0 arms; context-overhead probe; MCP sizer | LEAN-C49–C59 | DMN, SET | A fair comparison with a pre-registered analysis |
 | **FAIL** | Deterministic failure injection across the runner, daemon and adapters; retries, breakers, checkpoints | the state, errors and scale weak points | DMN, SCH | Seeded fault plans reproduce; no duplicate side effects |
 | **REL** | Release workflow, SBOM, provenance attestation, versioning, support policy | the governance weak points, AB-P17, PD-12 | all | A tagged dry run produces attested artifacts |

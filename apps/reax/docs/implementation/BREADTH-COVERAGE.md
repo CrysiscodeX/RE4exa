@@ -147,7 +147,8 @@ the fixtures job and the parity job, unless another run is named.
   fake-arm harness; live backends (local llama.cpp, Codex CLI, Claude CLI) tested against fakes;
   local model setup and context fitting.
 - **Gaps:** 10 rows (LEAN-C49 to C55, C57 to C59); validity checks A1 to A9; the rea 6.8.0 and
-  leanrea Tier 0 arms; the context-overhead probe; the MCP sizer.
+  leanrea Tier 0 arms; the context-overhead probe; the MCP sizer. A1 to A9 are defined in
+  [FULL-IMPLEMENTATION.md](FULL-IMPLEMENTATION.md#the-benchmark).
 - **Next (Wave 3, after DMN):** model-free only: the one-cell runner on the fake arm (LEAN-C49), the
   MCP sizer over DMN's `tools/list` (LEAN-C58), the context-overhead probe (LEAN-C57). Oracle: byte
   counts by an independent serializer. No live model runs.
@@ -300,9 +301,11 @@ the fixtures job and the parity job, unless another run is named.
 ### SET, setup, skill and router: PARTIAL_VERIFIED (since `884cad2`/`7925cb3`)
 - **Evidence:** `reax setup`, `reax doctor` and `reax uninstall` for Claude Code against a given
   home (ADR 0012, D-48 to D-53); five RX-SET rows covered on every platform (reax run 41698459561).
-  No rea or leanrea row tagged (REA-C40 needs its full client list). Open: Codex (D-49), the MCP
-  stdio server (D-50), the generated skill, router, prompts and logging. Before this slice: none in reax. Related: core's `probes/router-pack.json` (leanrea's router as data,
-  used by Assay). 18 rows.
+  No rea or leanrea row tagged (REA-C40 needs its full client list). Open: Codex (D-49), the
+  generated skill, router, prompts and logging. The 0.1.0 milestone adds machine checks to
+  `reax doctor` (M3, `RX-DOCTOR/*`) and the MCP stdio server (M1): reviewed, CI pending. Before
+  this slice: none in reax. Related: core's `probes/router-pack.json` (leanrea's router as data, used
+  by Assay). 18 rows.
 - **Next (Wave 2, after DMN's stdio server):** `reax setup` and `reax uninstall` for two clients
   (Claude Code and Codex) and `reax doctor`, only against a temporary HOME. A new reax row (for
   example RX-2/setup-clients); REA-C40 stays open until its full client list. Positive: install twice
@@ -334,14 +337,14 @@ the fixtures job and the parity job, unless another run is named.
   - the 11 capability rows are all open (none moved): MCP over stdio and HTTP (REA-C01, REA-C02),
     sessions and targets (REA-C05 and its five tools), progress and cancellation (REA-C36); REA-C33
     and REA-C39 are owned by SNAP and PROC;
-  - `tools/list` is not measured yet (no MCP);
+  - MCP over stdio exists as `reax mcp`, without the daemon (0.1.0's M1, `RX-MCP/*`: reviewed, CI
+    pending); REA-C01 stays untagged. `tools/list` is 15,955 of 16,384 bytes;
   - the daemon does not own `pm.db` (D-23's reopen trigger untouched);
   - Windows: no ACL on the token file or pipe (D-25); SR-9 open;
   - the other follow-ups in EXECUTION-STATE.
   - Weak points advanced, not fixed: SR-9, REA-C01-LIMIT, REA-C02-LIMIT.
-- **Next (a later DMN slice):** `reax serve` over stdio exposing the registry's operations (REA-C01),
-  then streamable HTTP bound to loopback with a bearer token (REA-C02), both as clients of this
-  daemon. Positive: the official MCP SDK client (dev-only, pinned) lists and calls every operation;
+- **Next (a later DMN slice):** `reax mcp` as a client of the daemon (REA-C01), then
+  streamable HTTP bound to loopback with a bearer token (REA-C02), also as a client of this daemon. Positive: the official MCP SDK client (dev-only, pinned) lists and calls every operation;
   `tools/list` measured at or under 16 KiB. Negative: a non-loopback bind, a missing token and a
   wrong token are refused. Weak points it targets: REA-A6.3, REA-C02-LIMIT.
 
@@ -408,6 +411,8 @@ the fixtures job and the parity job, unless another run is named.
     back; a disconnect cancels only that connection's jobs;
   - `session.index` waits for the `pm.db` write lock without blocking the event loop (D-29).
 - **Gaps:**
+  - while a job indexes a large file the daemon answers nothing else, `jobs` and `cancel` included (see
+    the follow-ups in EXECUTION-STATE);
   - no single-flight by cache key (needs SNAP), no aging or priorities: a stream of short-lived
     connections can keep delaying a job of an older connection;
   - no memory- or disk-aware admission (POOL), no stall watchdog, no retries, no job persistence
@@ -530,6 +535,8 @@ Before Wave 3's item 0, item 0a (bounded execution, D-54, split by D-55) landed 
 `RX-INFRA/bash-guard` covered (reax 56 of 57); no breadth item and no rea or leanrea row moves. Its
 part 4 (`applyBudget`, `RX-1/budget-trim`) is parked until the breadth gate. SBX-W follows after
 the user's word.
+
+The 0.1.0 milestone (the Mac first run) goes ahead of SBX-W and the rest of Wave 3 (D-57).
 
 After Wave 4 the breadth gate runs, and deep work resumes, starting with the parked and deferred
 NAT-4 items.
