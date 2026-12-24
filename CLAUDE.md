@@ -98,6 +98,9 @@ a clear error where a partial result would be nicer, wording in comments, adviso
 records each follow-up in EXECUTION-STATE; it is fixed in a follow-up item or the next item that
 touches that code.
 
+If the code is right but a guard on untrusted input has no test, coding-agent adds the test and
+reviewer-debugger confirms with a narrow check. That isn't a round (D-58).
+
 **Decision authority (D-58).** The Orchestrator decides everything reversible inside the current
 milestone without asking: names, defaults, the choice between documented options, test approach,
 the order of items. It records each as decided, not PROPOSED. It asks the user only about: a hard
@@ -123,8 +126,9 @@ same cause.
   D-55 split W3-0a by the user's decision; it isn't a precedent.
 - Before naming a new decision, read the highest D-number in `DECISION-LOG.md`. Numbers the user
   names may already be taken; record the next free one and note the user's number.
-- Decisions that need the user (see Decision authority) stay PROPOSED. Name new public things (operations, environment
-  variables, error codes) in the work order, and record them as decisions when the item lands.
+- Decisions that need the user (see Decision authority) stay PROPOSED. Name new public things
+  (operations, environment variables, error codes) in the work order, and record them as decisions
+  when the item lands.
 
 ## 3. Run-time limits (D-47, D-54)
 
@@ -159,10 +163,10 @@ same cause.
 
 - **Independent oracle.** Required for the facts reax reports about files. Protocol and glue code
   (MCP framing, CLI plumbing) may be checked against the specification's examples or another
-  implementation already in the repository. Every answer key comes from a tool that shares no code with the code
-  under test, and never from the provider itself. Examples: GNU objdump for llvm-objdump output,
-  not Capstone, which is built from LLVM's tables. Keys are committed and re-derived in CI. CI's
-  tool versions are the authority, not the Mac's.
+  implementation already in the repository. Every answer key comes from a tool that shares no code
+  with the code under test, and never from the provider itself. Examples: GNU objdump for
+  llvm-objdump output, not Capstone, which is built from LLVM's tables. Keys are committed and
+  re-derived in CI. CI's tool versions are the authority, not the Mac's.
 - **A reference model is written from the rule in the work order,** never from the code it checks.
   A model that copies the code shares its bugs.
 - **Tags.** Each ledger row needs a passing `[+KEY]` and `[-KEY]` test, with the tags written
@@ -233,6 +237,7 @@ the reviewer gets the same list:
 | Runs of hours, waiting on unbounded background jobs | Section 3 |
 | Chat compaction dropped decisions | This file; record every standing rule here |
 | User-named decision numbers were already taken | Check the next free D-number (section 2) |
+| Work orders and decisions left uncommitted on one machine were invisible to the other | Commit and push state before ending a session |
 
 ## 8. Reports
 

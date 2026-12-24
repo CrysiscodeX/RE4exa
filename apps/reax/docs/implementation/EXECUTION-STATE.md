@@ -3,7 +3,7 @@
 **Restart point.**
 1. Run `bash scripts/dev/setup-node.sh`, or put `/opt/nvm/versions/node/v24.22.1/bin` first on PATH.
 2. Read this file.
-3. Continue with the first package under **Next**.
+3. Continue with **Active**, then the first package under **Next**.
 
 **Last verified checkpoint: `a781347`** (Wave 3 item 0a, bounded execution, parts 1-3, 5 and 6;
 part 4 parked by D-55; code `6f98014`). CI green, all three workflows: reax run 41793582515, tests
@@ -161,8 +161,8 @@ only where an entry below already records the closure.
 - **Parked ARM64 `.pdata` stash** (stash@{4} now; see **Parked**): findings (a), (b) and the advisory (c) open;
   (d) closed for x64 by `175f614`; its oracle entries never confirmed by CI's LLVM 18.1.3.
 - **W3-0a (bounded execution):** part 4, `applyBudget`, parked (see **Parked**); `maxTurns` not
-  yet observed (loads at the next session start); the local Node is v24.18.0, below CLAUDE.md
-  section 6's 24.22.1 (a conflict listed for the user, unresolved; CI is the authority meanwhile).
+  yet observed (loads at the next session start). Closed by D-56: the Mac's Node v24.18.0 is
+  valid for pre-push (24.15 or newer; CI is the authority).
 - **Blocked and BLOCKED_EXTERNAL** (see **Blocked**): PE certificates (no signed sample); Frida
   (REA-C16, 10 rows) and ADB (REA-C26, 25 rows) BLOCKED_EXTERNAL (D-16); JEB (REA-C25, 5 rows)
   BLOCKED_EXTERNAL (no licence; the user has not ruled); the automatic session hook (D-5); the local
@@ -787,13 +787,13 @@ only where an entry below already records the closure.
     blobs and the round-3 overshoot; parts 1-3, 5 and 6 unchanged since round 3 (by mtime); the
     `package.json` changes are timeout-only.
   - Pre-push on this Mac: every step exited 0, but on Node v24.18.0, below CLAUDE.md section 6's
-    24.22.1, so the local results are not trusted; CI is the authority. Listed as a conflict for
-    the user, unresolved.
+    24.22.1, so the local results were not trusted then; CI is the authority. Settled by D-56
+    (2026-11-05): results on 24.18.0 stand.
   - The hook took effect in this session as soon as `.claude/settings.json` existed; the
     Orchestrator confirmed one denial (a test run without a per-test timeout). `maxTurns` loads at
     the next session start, not yet observed.
-  - Commits from now on carry no model-name trailer (CLAUDE.md section 1); earlier commits keep
-    theirs (no history rewrite). The conflict list stays open for the user.
+  - Commits from then on carried no model-name trailer (CLAUDE.md section 1 at the time); earlier
+    commits keep theirs (no history rewrite). D-56 put the trailer back and settled the conflicts.
   - Costs (wall time, approximate tokens): coding-agent R1 ~27 min/171k, R2 (resume) ~14 min/~60k,
     R3 (fresh agent from a handoff) ~15 min/~95k; reviewer-debugger R1 ~12 min/90k, R2 ~8 min/83k,
     R3 ~9 min/61k; the narrow re-check and the landing were not itemised in the report.
@@ -801,10 +801,11 @@ only where an entry below already records the closure.
     guards (expected). Processes: no surviving PID reported.
 
 ## Active
-- **W3-0a landed** (`6f98014`, `a781347`; see **Done**). Waiting for the user to restart the CLI
-  (`maxTurns` and CLAUDE.md load at session start); then the hook check in the new session, the
-  Wave 2 summary, and stop.
-- **Next:** Wave 3 item 0, SBX-W (Windows engine enforcement, D-30), after the user's word.
+**The Mac first run, reax 0.1.0** (D-57), built in the cloud session since 2026-12-24 under the
+working rules of D-58.
+- **M1, `reax mcp` over stdio:** in progress. Nothing committed yet.
+- **M2, the installable `reax` command and the install rehearsal:** in progress. Nothing committed
+  yet.
 
 ## Wave 2 summary
 Supersedes the earlier "Wave 2 checkpoint" section. Wave 2 ran items 0 to 7; it ends at `7925cb3`.
@@ -866,10 +867,39 @@ Supersedes the earlier "Wave 2 checkpoint" section. Wave 2 ran items 0 to 7; it 
   orchestrator's D-48 to D-50 plus D-51 to D-53 from the same work order and ADR 0012). Proposed,
   not decided: D-32 and D-34 (COD Part B), D-37 to D-41 (RUN), D-42 to D-46 (MOB).
 - **Computer use:** none in Wave 2.
-- **Next:** waiting for the user. Then, per `BREADTH-COVERAGE.md`, Wave 3 starts with SBX-W (item 0).
-  COD Part B, RUN and MOB stay parked until the breadth gate.
+- **Next, as recorded then** (superseded by **Next** below, D-57 and D-58): waiting for the user;
+  then, per `BREADTH-COVERAGE.md`, Wave 3 starts with SBX-W (item 0). COD Part B, RUN and MOB stay
+  parked until the breadth gate.
+
+## Queue history to 2026-11-05
+Moved here from **Active** and **Next** on 2026-12-24; superseded by D-57's milestone queue.
+- **Wave 1** is complete. **Wave 2** is complete: items 0, 1 (DMN), 2 (SCH), 3 Part A (COD), 4 (the
+  DMN macOS flake: `32b13c6`, `b2f9be8`) and 7 (SET: `884cad2`, `7925cb3`) are done; COD Part B,
+  RUN and MOB are parked. RUN inspects only processes that its own tests start. MOB builds static
+  APK and IPA readers only; ADB and Frida stay BLOCKED_EXTERNAL.
+- **Wave 3 item 0a** (W3-0a, bounded execution; D-54, split by D-55): parts 1-3, 5 and 6 done
+  (`6f98014`, `a781347`), part 4 parked.
+- The queue then waited for the user to restart the CLI (`maxTurns` and `CLAUDE.md` load at session
+  start), for the hook check in the new session, and for the user's word on SBX-W. No result of
+  that hook check is recorded on the branch.
+- `22d2be8` (2026-11-05) rewrote the three agent files around `CLAUDE.md`, with `maxTurns` unchanged;
+  `73d89b3` (2026-11-06) changed the working rules (D-58).
 
 ## Parked
+**The rule since D-58:** a parked item can be re-triaged once under the severity rule. If none of its
+open findings is a blocker, it lands after one verification pass, with the rest as follow-ups. This
+replaces "until the breadth gate" in the entries below and under **Open follow-ups**, which keep
+their original wording.
+- **MOB:** the last finding was a clean refusal (`result_too_large`): not a blocker.
+- **RUN:** the last findings were missing tests, with the code judged right: not blockers. The tests
+  are added and confirmed with a narrow check.
+- **COD Part B:** the last finding is a wrong result on cut output: a blocker. It does not land as it
+  stands; the fix comes first.
+- **`applyBudget` and ARM64 `.pdata`:** not classified yet; that is decided at their re-triage.
+
+**Where the work is:** the git stashes named below exist only in the Mac's clone. Every other clone
+uses the patches in `apps/reax/docs/parked/` (base commit in each header).
+
 - **W3-0a part 4, `applyBudget` trimming** (D-54 part 4; parked 2026-11-04 by the user's split,
   D-55, after 3 reviewer FAILs, until the breadth gate). `src/ops/registry.ts` and its tests revert
   to HEAD; the change is saved as `docs/parked/w3-0a-applybudget.patch`, whose header holds the
@@ -1069,30 +1099,25 @@ Supersedes the earlier "Wave 2 checkpoint" section. Wave 2 ran items 0 to 7; it 
   dumps (recorded crashes and Apple IPS), and ARM64 `.pdata` (parked above).
 
 ## Next (in order)
-Wave 1 is complete; Wave 2 items 0, 1 (DMN) and 2 (SCH) are done; item 3 (COD) Part A is done, and
-Part B is parked until the breadth gate after its D-35 round failed review (see **Parked**); item 4
-(the DMN macOS flake) is done; items 5 (RUN) and 6 (MOB) are parked until the breadth gate; item 7
-(SET) is done. Wave 2 is complete (see **Wave 2 summary**); waiting for the user.
-The Wave 2 queue, in order:
-1. ~~DMN macOS flake~~: done (`32b13c6`, `b2f9be8`; see **Done**).
-2. ~~RUN~~: parked until the breadth gate after 3 reviewer FAILs (see **Parked**). RUN inspects
-   only processes that its own tests start.
-3. ~~MOB~~: parked until the breadth gate after 3 reviewer FAILs (see **Parked**). MOB builds
-   static APK and IPA readers only; ADB and Frida stay BLOCKED_EXTERNAL.
-4. ~~SET~~: done (`884cad2`, `7925cb3`; see **Done**).
-Wave 3 item 0a, bounded execution (D-54, split by D-55): parts 1-3, 5 and 6 done (`6f98014`,
-`a781347`; see **Done**), part 4 parked (see **Parked**). Now: the user restarts the CLI, then the
-hook check, the Wave 2 summary, and stop. Next: item 0, SBX-W (Windows engine enforcement, D-30),
-per `BREADTH-COVERAGE.md`, after the user's word.
-The breadth plan in `BREADTH-COVERAGE.md` (waves and dependencies there; D-13, D-14):
-1. **Wave 1:** SBX, the sandbox foundation; then ENG, the adapter registry with LLVM as the first
-   provider; the program model (PM) beside them.
-2. **Wave 2:** DMN, then the scheduler (SCH); COD, RUN, MOB and SET.
-3. **Wave 3:** SBX-W (Windows engine enforcement, D-30); ARC, then JSE; EVD, OTH, CLI and BEN.
-4. **Wave 4:** the supporting infrastructure, then the breadth gate.
+1. **M3, `reax doctor` for macOS:** Node, the sandbox enforcing, LLVM (optional), the reax home
+   writable, an MCP self-test. `reax doctor` exists for Claude Code's configuration (SET, D-48) and
+   reports `mcp_server: "not_built"` (D-50); that changes once M1 lands.
+2. **M4, `docs/FIRST-RUN-MAC.md`,** with a test of its path on the macOS CI lane.
+3. **M5, `docs/implementation/FULL-IMPLEMENTATION.md`:** the work outstanding after 0.1.0.
+4. **The version commit, 0.1.0.** `apps/reax/package.json` says 0.0.2 now. No tag, release or npm
+   publish (`CLAUDE.md` section 1).
+5. **The user's own first run on the Mac,** following M4's runbook; the user runs `claude mcp add`
+   themself. The Mac's checkout held an uncommitted copy of D-57 (2026-11-05); it has to be set
+   aside before pulling, since this branch now changes the same files.
+6. **Re-triage of the parked items** under D-58, once each. MOB and RUN have no blocker among
+   their last findings; COD Part B has one and does not land as it stands. See **Parked**.
+7. **SBX-W,** Windows engine enforcement (Wave 3 item 0, D-30; design first), then the rest of the
+   breadth plan in `BREADTH-COVERAGE.md` (D-13, D-14): Wave 3 (ARC, then JSE; EVD, OTH, CLI and
+   BEN), Wave 4 (the supporting infrastructure), then the breadth gate.
 
-`docs/tools.json` is the tool catalog: 6,294 bytes at `bc38202`, against the 16 KiB `tools/list`
-target (DMN measures the real `tools/list`).
+`docs/tools.json`, the grouped tool catalog, is 7,120 bytes at `73d89b3` (6,294 at `bc38202`),
+against the 16 KiB `tools/list` target. M1 serves one tool per operation (D-57), so the real
+`tools/list` has to be measured there.
 
 ## Blocked
 - **PE certificates (`inspect_pe_certificates`):** none of the four PE files in the LearnHarness

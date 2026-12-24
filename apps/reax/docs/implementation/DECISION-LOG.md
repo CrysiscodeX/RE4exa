@@ -778,3 +778,88 @@ Decided by the user. The user's text, verbatim:
   so none were moved; they were not added.
 - **Part 5:** `CLAUDE.md` section 2 (Rules inside the loop), under "One subject per item".
 - **Where:** `CLAUDE.md` sections 1, 2, 3 and 6; `EXECUTION-STATE.md` **Hard limits**.
+
+## D-57 (2026-11-05; recorded here 2026-12-24) The Mac first run, reax 0.1.0, comes before SBX-W
+Numbering: the highest decision on the branch was D-56. D-57 was written on the user's Mac on
+2026-11-05 but never committed or pushed. **The Mac's uncommitted copy may word it differently; this
+entry replaces it.** The original wording was not available when this was recorded, so nothing below
+is quoted from it.
+
+**The decision.** The next milestone is reax's first run on the user's Mac, released as version
+0.1.0. It comes ahead of SBX-W; the breadth-first order (D-13, D-14) resumes after it. The items:
+- **M1:** `reax mcp`, the MCP server over stdio.
+- **M2:** the installable `reax` command, and an install rehearsal.
+- **M3:** `reax doctor` for macOS: Node, the sandbox enforcing, LLVM (optional), the reax home
+  writable, and an MCP self-test.
+- **M4:** `docs/FIRST-RUN-MAC.md`, with a test of its path on the macOS CI lane. The user runs
+  `claude mcp add` themself; no agent does.
+- **M5:** `docs/implementation/FULL-IMPLEMENTATION.md`, the work outstanding after 0.1.0.
+- Then the version commit.
+
+**Who builds it.** On 2026-12-24 the user told the cloud session: "Proceed with the needful
+accordingly to get this working asap". That session therefore builds M1 to M5 itself, with the same
+three roles.
+
+**Sub-decisions (the Orchestrator's, 2026-12-24; decided under D-58's decision authority).** What
+they say about Claude Code comes from its env-vars and MCP documentation, read 2026-12-24.
+- **One MCP tool per operation, not one per group.** Claude Code cuts the description of a tool
+  loaded upfront at 4,096 characters (2,048 before v2.1.296; 16,384 for a tool loaded through tool
+  search; `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` replaces both limits). The grouped `inventory`
+  description in `docs/tools.json` is 3,955 characters at `73d89b3`: 141 under the limit, over the
+  older one, and it names no arguments, so the next inventory operations or any argument text would
+  be cut. (Correction: the first statement of this reason said the description was already longer
+  than 4,096. It is not; the decision rests on the reason given here.) The 16 KiB `tools/list`
+  target stays. **Reopen if** new operations push the list over it.
+- **Paged MCP results are shortened to under 40,000 characters,** because Claude Code saves a text
+  result longer than 50,000 characters to a file instead of showing it. Non-paged results keep the
+  1 MiB rule and D-55's exception.
+- **An installed copy runs `dist`; a checkout runs the TypeScript source,** because Node refuses to
+  strip types from files under `node_modules`.
+- **The workspace defaults to `$CLAUDE_PROJECT_DIR`, then the current directory.** Claude Code sets
+  that variable in the environment of the server it starts.
+- **MCP protocol versions:** 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. The 2026-07-28
+  revision is not implemented; Claude Code's documentation says it connects to servers without it
+  using the handshake from before that revision. **Reopen if** Claude Code drops that handshake.
+
+## D-58 (2026-11-06) Working rules: verdict by severity, decision authority, time box, light path
+Written to `CLAUDE.md`, the reviewer-debugger and task-master agent files and `ADVISOR-HANDOFF.md`
+in `73d89b3`; the user confirmed by going ahead on 2026-12-24. The hard limits (`CLAUDE.md` section
+1) are unchanged. The rules themselves are in `CLAUDE.md`; in summary:
+- **Goal:** the Mac first run first, then breadth; landing working code with recorded follow-ups is
+  preferred over another review round.
+- **Verdict by severity:** a review FAILs only on a blocker: a wrong result, or one that claims to be
+  complete when it isn't; a crash, hang or unbounded memory or time on input a caller or target file
+  can supply; a hard-limit breach or reachable security weakness; a change that breaks a check CI
+  runs; false text in public docs, error messages or ledger titles (fixed under D-21, not a round).
+  Everything else is a recorded follow-up.
+- **Untested guards (added 2026-12-24):** if the code is right but a guard on untrusted input has no
+  test, coding-agent adds the test and reviewer-debugger confirms with a narrow check; not a round.
+- **Parking and re-triage:** an item is parked after 3 FAILs on blockers. A parked item can be
+  re-triaged once: with no blocker among its open findings it lands after one verification pass, the
+  rest becoming follow-ups. This replaces "stays parked until the breadth gate" (D-35, and D-55 for
+  `applyBudget`).
+- **Decision authority:** the Orchestrator decides everything reversible inside the milestone and
+  records it as decided. The user is asked only about a hard limit, spending or accounts, reversing
+  a decision of theirs, or a change of scope or milestone.
+- **Time box:** 4 hours of wall time per item, across all agents and rounds; then land, split or park.
+- **Light path:** docs-only and test-only changes, and changes under about 150 lines that parse no
+  untrusted input and touch no hard limit, get one review pass; mutation checks are optional.
+- **Keep moving:** every report ends with the next action, taken without waiting except at a
+  milestone's end, on an allowed question, or after 2 CI failures with the same cause.
+- **Conflicts between documents:** the more specific and more recent decision is applied and
+  reported; only a conflict that touches a hard limit stops the work.
+- **Mutants (section 3; amends D-47):** at most 10 per work order, not 15, and only for guards on
+  untrusted input, resources and hard limits.
+- **Oracle scope (section 4):** an independent oracle is required for the facts reax reports about
+  files. Protocol and glue code may be checked against the specification's examples or another
+  implementation already in the repository.
+- **Checklist (section 5):** D-55's exception for non-paged results over budget is noted there.
+
+**Correction: the parked items do not all land on re-triage.** Under the severity rule:
+- **MOB:** its last finding was a clean refusal (`result_too_large`), not a blocker.
+- **RUN:** its last findings were missing tests, with the code judged right, not blockers. The tests
+  are added and confirmed with a narrow check.
+- **COD Part B:** its last finding is a wrong result on cut output (a procedure starting inside an
+  instruction, served from the next boundary with a false reason). That is a blocker, so it does not
+  land on re-triage as it stands; the fix comes first.
+**Reopen if** the user changes the rules.
