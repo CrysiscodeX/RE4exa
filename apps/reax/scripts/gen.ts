@@ -1,12 +1,13 @@
 // Generate everything that describes reax's operations from the one registry (src/ops/registry.ts):
 //   docs/operations.md          one section per tool and operation (parity-check requires it)
-//   docs/tools.json             the tool catalog an MCP client will see
+//   docs/tools.json             the result of the MCP server's tools/list
 //   docs/ledger/parity/*.jsonl  each parity row's reax.{tool,operation} mapping
 //   node scripts/gen.ts [--check]
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cmpKey, readDir } from "../src/ledger/io.ts";
 import type { ParityRow } from "../src/ledger/schema.ts";
+import { toolList } from "../src/mcp/catalog.ts";
 import { OPERATIONS } from "../src/ops/registry.ts";
 import { type JsonSchema, type Operation, TOOLS } from "../src/ops/types.ts";
 
@@ -81,24 +82,6 @@ export function operationsMd(ops: readonly Operation[]): string {
   return `${out.join("\n").trimEnd()}\n`;
 }
 
-export function toolCatalog(ops: readonly Operation[]) {
-  return TOOLS.filter((t) => ops.some((o) => o.tool === t)).map((t) => {
-    const mine = ops.filter((o) => o.tool === t);
-    const readOnly = mine.every((o) => o.effect === "read");
-    return {
-      name: t,
-      description: `${mine.map((o) => `${o.name}: ${o.summary}`).join(" ")} Pass operation and its arguments; see session describe for one operation's schema.`,
-      operations: mine.map((o) => o.name),
-      annotations: {
-        readOnlyHint: readOnly,
-        destructiveHint: false,
-        idempotentHint: readOnly,
-        openWorldHint: mine.some((o) => o.effect === "network"),
-      },
-    };
-  });
-}
-
 /** Set every parity row's reax mapping from the registry; a row no operation covers maps to null. */
 export function mapParity(rows: ParityRow[], ops: readonly Operation[]): ParityRow[] {
   const cover = new Map<string, Operation>();
@@ -119,7 +102,7 @@ export function mapParity(rows: ParityRow[], ops: readonly Operation[]): ParityR
 
 if (import.meta.main) {
   emit("docs/operations.md", operationsMd(OPERATIONS));
-  emit("docs/tools.json", `${JSON.stringify(toolCatalog(OPERATIONS), null, 1)}\n`);
+  emit("docs/tools.json", `${JSON.stringify({ tools: toolList(OPERATIONS) }, null, 1)}\n`);
   const dir = join(REAX, "docs", "ledger", "parity");
   const byFile = new Map<string, ParityRow[]>();
   for (const { file, row } of readDir<ParityRow>(dir)) byFile.set(file, [...(byFile.get(file) ?? []), row]);

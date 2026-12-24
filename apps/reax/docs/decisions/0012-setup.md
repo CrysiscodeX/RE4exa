@@ -16,12 +16,16 @@ API (`src/setup/index.ts`), not registered operations (as for `reax daemon`): th
 
 - **One client, Claude Code** (D-48): its user-scope entry `mcpServers.reax` in
   `<home>/.claude.json`, written as
-  `{"type":"stdio","command":<absolute node>,"args":[<absolute bin/reax.mjs>,"mcp"]}`. The shape
-  follows Claude Code's documented user-scope format; it is **not verified against a live client**
-  (running one would read the real home). Codex waits for a TOML parser (D-49).
-- **The entry runs the planned `reax mcp`** (D-50): the MCP stdio server is not built (DMN, later
-  slice), so `reax doctor` reports `mcp_server: "not_built"` and setup's result says the client will
-  not start the entry until it lands.
+  `{"type":"stdio","command":<absolute node>,"args":[<absolute bin/reax.mjs>,"mcp"]}`. The shape is
+  the one `claude mcp add` writes (which adds an empty `env`). It was checked once against a live
+  client, Claude Code 2.1.358, with a temporary home on 2026-12-24: `claude mcp list` and
+  `claude mcp get` reported it connected. That covers the connection only; no model was run. Codex
+  waits for a TOML parser (D-49).
+- **The entry runs `reax mcp`** (D-50), the MCP server over stdio. `reax doctor` starts the same
+  command and lists its tools. `<absolute node>` is the first `node` on PATH that is the running Node
+  (compared by real path), else `process.execPath`: Homebrew's real path names the version and is gone
+  after an upgrade. Directories on PATH that contain `fnm_multishells` are passed over: fnm makes one
+  per shell and removes it later.
 - **Commands.** `reax setup [--client claude-code] [--yes] [--json]`, `reax uninstall [--client
   claude-code] [--yes] [--json]`, `reax doctor [--json]`. Without `--yes`, setup and uninstall
   return the plan (`status: "plan"`, the entry before and after) and write nothing. The text form is
@@ -82,9 +86,25 @@ API (`src/setup/index.ts`), not registered operations (as for `reax daemon`): th
   setup created it. Otherwise only `mcpServers.reax` is removed (and `mcpServers` if setup created it
   and it is now empty), every other value kept. No record: `not_installed`, nothing changed. The
   backup and the record are removed at the end.
-- **Doctor** reads only: `absent`, `not_configured`, `configured`, `configured_differently`,
-  `malformed` (with the reason), whether a record exists, `mcp_server`, the reax version. It creates
-  no file or directory.
+- **Doctor** says whether reax works on this machine. Each check is `pass`, `fail` or `optional`
+  (missing, and no reax command needs it today) with one line on what to do; it exits 1 when one is
+  `fail`:
+  - `node`: the version in package.json's `engines`, or newer.
+  - `sandbox`: a child writes inside its scratch directory and is refused outside it. `optional`
+    when there is no backend (always on Windows) or no refusal was seen; `fail` only when the write
+    outside succeeded.
+  - `llvm`: llvm-nm's version, else `optional` with the install line.
+  - `reax_home`: the reax home, or its nearest existing parent, is a writable directory. On Windows
+    the ACL is not checked.
+  - `mcp`: the command setup registers answers `initialize` and `tools/list` and exits. It has 10 s,
+    then its process tree is ended.
+
+  The client's state is information, never a failed check: `absent`, `not_configured` (both with the
+  `claude mcp add` command that registers reax), `configured` (an empty `env`, which `claude mcp add`
+  writes, counts as the same entry), `configured_differently`, `malformed` (with the reason) or
+  `unreadable` (with the errno), and whether a record exists. SIGINT, SIGTERM and SIGHUP end the
+  checks' processes, then doctor. Doctor creates nothing in the home or the reax home; the sandbox and LLVM
+  checks use temporary directories, removed at the end.
 - **Failure codes** (`src/errors.ts`): `home_unset`, `config_malformed`, `config_conflict`,
   `config_changed` (retryable), `setup_io_failed`.
 - **The key** (D-52): `scripts/oracle-set.py`, Python's standard `json` (duplicates through
@@ -100,7 +120,8 @@ API (`src/setup/index.ts`), not registered operations (as for `reax daemon`): th
 Every SET test and command runs on a temporary home: `test/set-helpers.ts` points the test
 process's own `HOME`, `USERPROFILE` and `REAX_HOME` at a fresh temporary directory on load, every
 home it hands out is asserted to be under `realpath(os.tmpdir())` before anything is written, and
-children get only `PATH` and a temporary home. No client CLI is ever run. The symlink test is
+children get only `PATH` and a temporary home. They run no client CLI; `test/first-run.test.ts` runs
+`claude mcp` commands on a temporary home when `claude` is on PATH. The symlink test is
 skipped on Windows when creating a link needs a privilege (stated in the skip).
 
 ## Consequences

@@ -2,10 +2,11 @@
 // replaces an entry reax recorded, which is the update), uninstall takes it out again: the original
 // bytes when the file is as setup left it, else only the entry. A file that is malformed, holds a
 // reax entry reax did not write, or changes while setup works is left as it is (ADR 0012).
-// The entry follows Claude Code's documented user-scope format; it is not checked against a live
-// client, which would read the real home.
-import { join } from "node:path";
-import { CoreError } from "@re4exa/core/errors";
+// The entry has the shape Claude Code's own `claude mcp add` writes. Claude Code 2.1.358 connected to
+// it with a temporary home (`claude mcp list` and `get`, 2026-12-24; no model was run).
+import { realpathSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
+import { CoreError, isCoreError } from "@re4exa/core/errors";
 import "../errors.ts";
 import { type Env, homeFrom, reaxHomeFrom } from "./home.ts";
 import {
@@ -43,11 +44,30 @@ export const CLIENT = "claude-code";
 export const CONFIG_NAME = ".claude.json";
 export const BACKUP_SUFFIX = ".reax-backup";
 
-/** The entry setup writes: the planned `reax mcp` stdio command (not built yet; D-50). */
-export function defaultEntry(): JsonObject {
+/** The running Node as `env`'s PATH names it, so that an upgrade that keeps the PATH entry keeps the
+ * path working: Homebrew's node on PATH is a link to a directory named after the version, and
+ * execPath is inside that directory. fnm's directory on PATH belongs to one shell and is removed
+ * later, so it is passed over. execPath itself when nothing else on PATH is the running Node. */
+function nodePath(env: Env): string {
+  const running = realpathSync(process.execPath);
+  // Windows spells the variable Path
+  const path = env.PATH ?? env.Path ?? "";
+  for (const dir of path.split(delimiter).filter((d) => isAbsolute(d) && !d.includes("fnm_multishells"))) {
+    const node = join(dir, process.platform === "win32" ? "node.exe" : "node");
+    try {
+      if (realpathSync(node) === running) return node;
+    } catch {
+      // not in this directory
+    }
+  }
+  return process.execPath;
+}
+
+/** The entry setup writes: the `reax mcp` stdio command. */
+export function defaultEntry(env: Env): JsonObject {
   return {
     type: "stdio",
-    command: process.execPath,
+    command: nodePath(env),
     args: [join(import.meta.dirname, "..", "..", "bin", "reax.mjs"), "mcp"],
   };
 }
@@ -107,11 +127,11 @@ export interface SetupResult {
   note: string;
 }
 
-const MCP_NOTE = "the entry runs `reax mcp`, which is not built yet: the client will not start it until it lands";
+const MCP_NOTE = "the entry runs `reax mcp`, reax's MCP server over stdio";
 
 export function setup(o: SetupOptions): SetupResult {
   const p = pathsFor(o.env, o.platform);
-  const entry = o.entry ?? defaultEntry();
+  const entry = o.entry ?? defaultEntry(o.env);
   const { cur, value, layout } = load(p.path);
   const record = readRecord(p.reaxHome, CLIENT, p.path, p.backup);
   const before = entryOf(value);
@@ -307,10 +327,16 @@ export function uninstall(o: SetupOptions): UninstallResult {
   return { ...base, status: "removed", written: true, action: "remove_entry", note };
 }
 
-export type ClientState = "absent" | "not_configured" | "configured" | "configured_differently" | "malformed";
+export type ClientState =
+  | "absent"
+  | "not_configured"
+  | "configured"
+  | "configured_differently"
+  | "malformed"
+  | "unreadable";
 
 /** Read-only: the client's state, with no file or directory created. */
-export function inspect(env: Env, entry: JsonObject = defaultEntry(), platform?: NodeJS.Platform) {
+export function inspect(env: Env, entry: JsonObject = defaultEntry(env), platform?: NodeJS.Platform) {
   const p = pathsFor(env, platform);
   // a record setup would refuse is reported, not thrown: doctor only reads
   let recorded: boolean | "invalid";
@@ -319,8 +345,14 @@ export function inspect(env: Env, entry: JsonObject = defaultEntry(), platform?:
   } catch {
     recorded = "invalid";
   }
-  const cur = readCurrent(p.path);
   const out = { client: CLIENT, path: p.path, recorded };
+  let cur: Current;
+  try {
+    cur = readCurrent(p.path);
+  } catch (e) {
+    if (!isCoreError(e, "setup_io_failed")) throw e;
+    return { ...out, state: "unreadable" as ClientState, errno: String(e.detail?.errno) };
+  }
   if (cur.kind === "absent") return { ...out, state: "absent" as ClientState };
   if (cur.kind === "refused") return { ...out, state: "malformed" as ClientState, reason: cur.reason };
   const parsed = parseConfig(cur.bytes);

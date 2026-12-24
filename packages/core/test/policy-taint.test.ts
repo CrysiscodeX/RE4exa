@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { randomInt } from "node:crypto";
 import { test } from "node:test";
 import type { Effect } from "../src/contracts.ts";
-import { decide, envelope, explain, SessionTaint } from "../src/policy/taint.ts";
+import { decide, envelope, explain, SessionTaint, sanitizeUntrusted } from "../src/policy/taint.ts";
 
 const ZW = String.fromCodePoint(0x200b);
 const RLO = String.fromCodePoint(0x202e);
@@ -58,6 +59,92 @@ test("envelope: strips Unicode tag characters, bidi controls and zero-width char
   assert.equal(e.bidi, 1);
   assert.equal(e.zeroWidth, 1);
   assert.match(e.text, /sanitized="unicode-tag-chars-removed=15,bidi-controls-removed=1,zero-width-removed=1"/);
+});
+
+test("sanitizeUntrusted: a million characters of any run the look-alike pattern accepts take under 2 s", () => {
+  const spaces = [" ", "\t", "\n", "\r", "\v", "\f", "\u00a0", "\u2003", "\u2028", "\u3000", " \t\n"];
+  const starts = ["<", "\uff1c", "\ufe64", "&lt;", "&#60;", "&#x3c;", "\\u003c", "\\x3c"];
+  // [before the run, what is repeated, after the run, look-alikes found]
+  const runs: [string, string, string, number?][] = [
+    ...spaces.flatMap((s): [string, string, string, number?][] => [
+      ["<", s, ""],
+      ["<", s, "/"],
+      ["</", s, ""],
+      ["<", s, "untrusted"],
+      ["<", s, "untrusted-content", 1],
+      ["</", s, "untrusted-content", 1],
+      ["<untrusted", s, ""],
+      ["<untrusted", s, "content", 1],
+    ]),
+    ...starts.flatMap((s): [string, string, string][] => [
+      [s, " ", ""],
+      ["", s, ""],
+      ["", `${s} /`, ""],
+    ]),
+    ["<", "/", ""],
+    ["<untrusted", "-", ""],
+    ["<untrusted", "_", "conten"],
+    ["<untrusted", " -_", "content", 1],
+    ["&#", "0", ""],
+    ["&#", "0", "6"],
+    ["&#", "0", "60;untrusted-content", 1],
+    ["&#x", "0", ""],
+    ["&#x", "0", "3"],
+    ["&#x", "0", "3c;untrusted-content", 1],
+    ["", "&", ""],
+    ["", "&#0", ""],
+    ["", "\\", ""],
+    ["", "<untrusted-", ""],
+    ["<untrusted-content", "a", ""],
+    ["<untrusted-content ", "a", "", 1],
+    ["", "\u{e0041}", ""],
+    ["", "\u202e", ""],
+    ["", "\u200b", ""],
+  ];
+  // quadratic time passes the limit at one of the shorter lengths, so a failure is quick
+  for (const [before, unit, after, found = 0] of runs)
+    for (const n of [62_500, 125_000, 250_000, 500_000, 1_000_000]) {
+      const text = before + unit.repeat(Math.ceil(n / unit.length)) + after;
+      const what = `${JSON.stringify([before, unit, after])} x ${n}`;
+      const from = performance.now();
+      const r = sanitizeUntrusted(text);
+      const ms = performance.now() - from;
+      assert.ok(ms < 2000, `${what}: ${Math.round(ms)} ms`);
+      assert.equal(r.neutralised, found, what);
+    }
+});
+
+test("sanitizeUntrusted: finds the same look-alikes as the pattern with two adjacent runs of spaces", () => {
+  // the pattern before its quadratic time was fixed
+  const old =
+    /(?:[<\uFF1C\uFE64]|&lt;|&#0*60;|&#x0*3c;|\\u003c|\\x3c)\s*\/?\s*untrusted[\s_-]*content\b[^>\uFF1E\uFE65\n]{0,200}(?:[>\uFF1E\uFE65]|&gt;)?/giu;
+  const marks = /[<>\uFF1C\uFE64\uFF1E\uFE65]|&lt;|&gt;|&#0*60;|&#x0*3c;|\\u003c|\\x3c/gi;
+  const pick = (a: string[]) => a[randomInt(a.length)]!;
+  const start = ["<", "\uff1c", "\ufe64", "&lt;", "&LT;", "&#60;", "&#0060;", "&#x3C;", "&#x003c;", "\\u003C", "\\x3c"];
+  const space = ["", "", " ", "  ", "\t", "\n", "\u00a0 ", "\u2028"];
+  const slash = ["", "/", "/", "//"];
+  const word = ["untrusted", "UNTRUSTED", "unTru\u017fted", "untrust"];
+  const join = ["", "-", "_", " ", "- _", "\n", "/"];
+  const content = ["content", "Content", "contents", "conten"];
+  const end = ["", ">", "\uff1e", "\ufe65", "&gt;", ' id="x">', "\n>", "a".repeat(250)];
+  const slots = [start, space, slash, space, word, join, content, end];
+  const all = slots.flat();
+  let hits = 0;
+  for (let i = 0; i < 100_000; i++) {
+    const text =
+      i % 2
+        ? Array.from({ length: randomInt(1, 20) }, () => pick(all)).join("")
+        : Array.from({ length: randomInt(1, 4) }, () => slots.map(pick).join("")).join("");
+    let n = 0;
+    const want = text.replace(old, (m) => {
+      n++;
+      return `[neutralised tag: ${m.replace(marks, "")}]`;
+    });
+    const got = sanitizeUntrusted(text);
+    assert.deepEqual([got.text, got.neutralised], [want, n], JSON.stringify(text));
+    if (n) hits++;
+  }
+  assert.ok(hits > 10_000 && hits < 90_000, `both outcomes are common: ${hits} of 100000 hold a look-alike`);
 });
 
 test("SessionTaint is per case and caller", () => {

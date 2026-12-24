@@ -24,8 +24,10 @@ export interface EnvelopeResult {
 }
 
 // Any spelling of an envelope tag: `<`, fullwidth or small less-than, HTML/JS escapes, optional `/`, any case.
+// The two runs of spaces may meet only at a `/`: `\s*\/?\s*` would try every split of one long run, in quadratic
+// time.
 const TAG_LOOKALIKE =
-  /(?:[<\uFF1C\uFE64]|&lt;|&#0*60;|&#x0*3c;|\\u003c|\\x3c)\s*\/?\s*untrusted[\s_-]*content\b[^>\uFF1E\uFE65\n]{0,200}(?:[>\uFF1E\uFE65]|&gt;)?/giu;
+  /(?:[<\uFF1C\uFE64]|&lt;|&#0*60;|&#x0*3c;|\\u003c|\\x3c)\s*(?:\/\s*)?untrusted[\s_-]*content\b[^>\uFF1E\uFE65\n]{0,200}(?:[>\uFF1E\uFE65]|&gt;)?/giu;
 const TAG_CHARS = /[\u{E0000}-\u{E007F}]/gu;
 const BIDI = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
 const ZERO_WIDTH = /\u200B|\u200C|\u200D|\u2060|\uFEFF|\u180E/g;

@@ -1,8 +1,30 @@
 # reax
 
-A clean-room replacement for rea and leanrea, in development. **Phase 0b of the plan: nothing here
-analyses software yet.** What exists is the record of what reax must do and the gate that decides
-when something counts as done.
+reax reads programs and other binary files for reverse engineering, from the command line or as an MCP
+server for Claude Code. It is a clean-room replacement for rea and leanrea, in development. Today it
+reports, without running the file:
+
+- what a file is, and its strings, bytes and entropy;
+- for ELF, PE, Mach-O and WebAssembly: architectures, linked libraries, exports, imports, symbols,
+  functions and segments;
+- what is particular to a format: Mach-O load commands and code signatures, PE mitigations and
+  resources, ELF notes, Go and Rust build information, GGUF and safetensors model headers.
+
+Every result says whether it is complete or partial. reax does not disassemble, decompile or debug.
+[`docs/operations.md`](docs/operations.md) lists every operation.
+
+**Start here:** [`docs/FIRST-RUN-MAC.md`](docs/FIRST-RUN-MAC.md) goes from nothing to Claude Code
+answering a question with reax on a Mac. In short, with Node 24.15 or newer, from the repository root:
+
+```bash
+npm ci
+node apps/reax/bin/reax.mjs doctor
+node apps/reax/bin/reax.mjs --help
+```
+
+`doctor` says whether reax works on this machine.
+
+## What is in this directory
 
 | Part | What it is |
 |---|---|
@@ -102,17 +124,20 @@ results private. Mac and Windows results are reported separately. The rules are 
 Windows), or with `--tcp` on 127.0.0.1 or ::1 only, and every connection must present the token
 from `<home>/run/daemon.token`, which is new on each start and readable only by you (on Windows it
 inherits the home's ACL: see the ADR). A daemon that crashed leaves a stale lock; the next start
-recovers it and says so. MCP and sessions come in later slices.
+recovers it and says so. Sessions come in a later slice.
 
 ### Jobs (ADR 0008)
 
 `reax daemon run <operation> key=value ... [--workspace dir] [--timeout-ms N]` runs a registered
-operation as a job through the daemon and prints it as `reax op` does; Ctrl-C cancels it.
-`reax daemon jobs` lists the jobs and `reax daemon cancel <job>` cancels one. The daemon runs at
-most 4 jobs at once (one slot kept for cheap work, one deep job and one write job at a time), takes
-connections in turn, and refuses more than 16 jobs per connection or 64 waiting jobs with the
-retryable `job_queue_full`. Each job has a deadline from its start (`job_timeout`); a cancelled
-engine run's processes are killed, and a cancelled index write is rolled back.
+operation as a job through the daemon and prints it as `reax op` does; Ctrl-C asks for it to be
+cancelled. `reax daemon jobs` lists the jobs and `reax daemon cancel <job>` cancels one. The daemon
+runs at most 4 jobs at once (one slot kept for cheap work, one deep job and one write job at a time),
+takes connections in turn, and refuses more than 16 jobs per connection or 64 waiting jobs with the
+retryable `job_queue_full`. Each job has a deadline from its start (`job_timeout`), and a cancelled
+engine run's processes are killed. Reading and indexing a file can't be interrupted yet: the daemon
+answers nothing else until that job ends, so a cancellation or a deadline that comes meanwhile has no
+effect. The job ends as succeeded and an index is stored, although Ctrl-C makes the client print
+`job_cancelled` at once.
 
 ## Status rules (ADR 0001)
 
@@ -125,10 +150,10 @@ Not done yet:
   the plan and profiles, spot-checked on 19 rows, not yet reviewed by a person. Eight wont
   candidates stay gated until a person decides. The plan changes the triage found are in
   [`docs/plan.md`](docs/plan.md) §14;
-- `docs/operations.md` and the operation registry arrive in phase 1;
 - live benchmark arms: the local, codex, claude and hybrid backends exist and are tested against
-  stand-ins; no live cell has run yet (they need a Mac with the sign-ins). The rea and leanrea
-  arms are not implemented, so leanrea's comparison rows stay open.
+  stand-ins. Two small trial runs on a Mac tested the harness; they count for no hypothesis
+  ([`bench/PREREG-v2-smoke.md`](bench/PREREG-v2-smoke.md)). The registered comparison has not run. The
+  rea and leanrea arms are not implemented, so leanrea's comparison rows stay open.
 
 ## Commands (Node 24.15+, from a checkout after `npm ci` at the repository root)
 

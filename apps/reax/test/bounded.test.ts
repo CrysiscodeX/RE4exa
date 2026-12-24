@@ -28,8 +28,9 @@ function alive(x: number): boolean {
   }
 }
 
-/** Poll until `x` is gone, at most `ms`; true if it went. */
-async function gone(x: number, ms = 1500): Promise<boolean> {
+/** Poll until `x` is gone, at most `ms`; true if it went. A killed orphan stays visible until PID 1
+ * reaps it, which takes 1.7 to 1.9 s in some containers. */
+async function gone(x: number, ms = 10_000): Promise<boolean> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (!alive(x)) return true;

@@ -1,7 +1,7 @@
 // The reax daemon: one per reax home, reachable only through a Unix socket (a named pipe on
 // Windows) or, by opt-in, a loopback TCP port, and only with the token from its owner-only token
 // file. It answers ping, status and shutdown (ADR 0007), and runs registered operations as jobs
-// through the scheduler (ADR 0008; src/daemon/jobs.ts). MCP and sessions come in later slices.
+// through the scheduler (ADR 0008; src/daemon/jobs.ts). Sessions come in a later slice.
 //
 // Start order: bind validation (before any file or socket), home safety, run/, the OS lock, the
 // stale-lock diagnosis and recovery, daemon.lock (O_EXCL), clearing the socket path, the token

@@ -4,8 +4,8 @@
 
 import type { Platform } from "../ledger/schema.ts";
 
-/** The tools an agent sees; each takes an `operation`. Mutating operations live in their own
- * tools, so read tools can honestly be marked read-only. */
+/** The groups operations belong to. `reax mcp` offers one tool per operation (identify.file is
+ * identify_file) and marks it read-only or not from the operation's effect. */
 export const TOOLS = [
   "identify",
   "inventory",

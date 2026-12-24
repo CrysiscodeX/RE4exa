@@ -72,6 +72,8 @@ jobs:
         env:
           # the LearnHarness corpus: native libraries fetched from npm, checked against its lockfile
           REAX_CORPUS: "1"
+          # docs/FIRST-RUN-MAC.md run as written, on a real Mac (test/first-run.test.ts)
+          REAX_FIRST_RUN: ${{ runner.os == 'macOS' && '1' || '' }}
         run: npm run test:lane
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

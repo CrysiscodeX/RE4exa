@@ -1,71 +1,736 @@
-[
- {
-  "name": "identify",
-  "description": "identify.file: What a file is: format, format families and MIME type, from its first 256 KiB and its name. Pass operation and its arguments; see session describe for one operation's schema.",
-  "operations": [
-   "identify.file"
-  ],
-  "annotations": {
-   "readOnlyHint": true,
-   "destructiveHint": false,
-   "idempotentHint": true,
-   "openWorldHint": false
+{
+ "tools": [
+  {
+   "name": "identify_file",
+   "description": "What a file is: format, format families and MIME type, from its first 256 KiB and its name.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_native",
+   "description": "One-call inventory of a native binary: per architecture slice, its kind, interpreter, own name (soname, DLL name or install name), linked libraries, exported and imported symbols, and language markers.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Most export or import names listed per slice",
+      "minimum": 1,
+      "maximum": 5000,
+      "default": 200
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_overview",
+   "description": "One call for a first look at a native binary: per slice its architecture, kind, entry point, links, how many sections, segments, symbols (defined and undefined) and procedures it has, and which sections look compressed or encrypted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_segments",
+   "description": "The layout of a native binary, per architecture slice: its segments and sections with virtual address, size, file offset, bytes in the file, permissions, type and flags.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_symbols",
+   "description": "Every symbol a native binary names (ELF .symtab and .dynsym with versions, PE exports and imports, Mach-O nlist, wasm imports, exports and names): address, size, kind, binding, section and library. Filters by name, kind and defined or undefined; pages with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "arch": {
+      "type": "string",
+      "maxLength": 32,
+      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+     },
+     "search": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Keep only names containing this text"
+     },
+     "ignore_case": {
+      "type": "boolean",
+      "default": false,
+      "description": "Match search without regard to case"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "any",
+       "function",
+       "object",
+       "tls",
+       "other"
+      ],
+      "default": "any"
+     },
+     "defined": {
+      "type": "string",
+      "enum": [
+       "any",
+       "defined",
+       "undefined"
+      ],
+      "default": "any"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_procedures",
+   "description": "The procedures (functions) of a native binary with start address, size and name where known, merged from every table that records them: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "arch": {
+      "type": "string",
+      "maxLength": 32,
+      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+     },
+     "search": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Keep only names containing this text"
+     },
+     "ignore_case": {
+      "type": "boolean",
+      "default": false,
+      "description": "Match search without regard to case"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_notes",
+   "description": "The notes of an ELF file and what the well-known ones say: GNU build ID, ABI tag (OS and minimum kernel), the property note (x86 IBT/SHSTK and ISA level, AArch64 BTI/PAC), the Go build ID and FDO packaging metadata.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_resources",
+   "description": "The resources of a PE file (type, name, language, size and file offset of each) and the contents agents ask about: version information (file and product version and every StringFileInfo value such as CompanyName and OriginalFilename), string tables and the application manifest.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_macho",
+   "description": "A Mach-O file's header and every load command with its fields (linked dylibs with versions, rpaths, install name, UUID, platform and minimum OS, SDK, entry point, linkedit tables, encryption), per slice, and its code signature: identifier, team, flags such as adhoc and linker-signed, hash type, entitlements, and every page hash recomputed over the file.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_pe",
+   "description": "A PE file's exploit mitigations and load configuration: ASLR, high-entropy ASLR, DEP, Control Flow Guard, SafeSEH and forced-integrity bits from the header, and the load configuration directory (security cookie, SEH handler table, CFG check and function table, guard flags, enclave and volatile metadata pointers).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_model",
+   "description": "The header of a GGUF or safetensors model file, whatever its size: format version, byte order, every metadata key with its value (long arrays such as a vocabulary as a length, the first elements and a sha256), the tensor table (name, shape, element type, offset, size) with a total parameter count and a count by quantisation type, and what is wrong with the file (tensors past its end, misaligned offsets). Filters tensors by name; pages with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "search": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Keep only tensors whose name contains this text"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_go",
+   "description": "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping. Functions filter by name and page with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "search": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Keep only functions whose name contains this text"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "inventory_rust",
+   "description": "A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "read_strings",
+   "description": "Printable strings in any file (ASCII and UTF-16LE, at any offset), with their file offsets; optionally only those containing a search text. Pages with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "encoding": {
+      "type": "string",
+      "enum": [
+       "all",
+       "ascii",
+       "utf16le"
+      ],
+      "default": "all",
+      "description": "Which encodings"
+     },
+     "min": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1024,
+      "default": 4,
+      "description": "Shortest string, in characters"
+     },
+     "search": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Keep only strings containing this text"
+     },
+     "ignore_case": {
+      "type": "boolean",
+      "default": false,
+      "description": "Match search without regard to ASCII case"
+     },
+     "max_text": {
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 65536,
+      "default": 1024,
+      "description": "Longest text returned per string; length still counts the whole string"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "read_bytes",
+   "description": "A slice of any file: `length` bytes from file offset `at`, as hex and a hexdump.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "at": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "File offset of the first byte"
+     },
+     "length": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536,
+      "default": 256,
+      "description": "Bytes to read"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "search_bytes",
+   "description": "Every file offset where a byte pattern occurs (hex with ?? wildcards, or text with optional ASCII case folding), overlapping matches included. Pages with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "hex": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Bytes as hex pairs, ?? for any byte, e.g. \"48 8b ?? 24\""
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Bytes as UTF-8 text"
+     },
+     "ignore_case": {
+      "type": "boolean",
+      "default": false,
+      "description": "With text: match ASCII letters in either case"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "read_address",
+   "description": "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "address": {
+      "type": "string",
+      "maxLength": 24,
+      "description": "A virtual address, hex (\"0x1000\") or decimal"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "A file offset"
+     },
+     "arch": {
+      "type": "string",
+      "maxLength": 32,
+      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "read_symbol",
+   "description": "Look up a symbol or procedure: by name, its address, size, file offset and section; by address, the symbol and procedure that contain it and the offset into them.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "An exact symbol name"
+     },
+     "address": {
+      "type": "string",
+      "maxLength": 24,
+      "description": "A virtual address, hex (\"0x1000\") or decimal"
+     },
+     "arch": {
+      "type": "string",
+      "maxLength": 32,
+      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "read_entropy",
+   "description": "Shannon entropy (bits per byte, 0 to 8) of any file: the whole file, each block of a fixed size, and for native binaries each section's bytes. High entropy suggests compressed or encrypted data. Blocks page with offset and limit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "block": {
+      "type": "integer",
+      "minimum": 256,
+      "maximum": 1048576,
+      "default": 4096,
+      "description": "Block size in bytes"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "session_index",
+   "description": "Store a target's symbols (inventory.symbols, every slice and page) in the program model, keyed by the SHA-256 of its bytes, for search.symbols. Indexing the same bytes again with the same reader is a no-op (reused).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "search_symbols",
+   "description": "Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused). Its coverage is about the stored rows; session.index's says whether the target was read whole.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path inside the workspace",
+      "maxLength": 4096
+     },
+     "digest": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The target's SHA-256 (hex), instead of path"
+     },
+     "query": {
+      "type": "string",
+      "maxLength": 512,
+      "description": "Keep names containing this text (3 to 256 characters, no NUL)"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "first row to return (page.next continues)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 200,
+      "description": "rows per page"
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
   }
- },
- {
-  "name": "inventory",
-  "description": "inventory.native: One-call inventory of a native binary: per architecture slice, its kind, interpreter, own name (soname, DLL name or install name), linked libraries, exported and imported symbols, and language markers. inventory.overview: One call for a first look at a native binary: per slice its architecture, kind, entry point, links, how many sections, segments, symbols (defined and undefined) and procedures it has, and which sections look compressed or encrypted. inventory.segments: The layout of a native binary, per architecture slice: its segments and sections with virtual address, size, file offset, bytes in the file, permissions, type and flags. inventory.symbols: Every symbol a native binary names (ELF .symtab and .dynsym with versions, PE exports and imports, Mach-O nlist, wasm imports, exports and names): address, size, kind, binding, section and library. Filters by name, kind and defined or undefined; pages with offset and limit. inventory.procedures: The procedures (functions) of a native binary with start address, size and name where known, merged from every table that records them: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit. inventory.notes: The notes of an ELF file and what the well-known ones say: GNU build ID, ABI tag (OS and minimum kernel), the property note (x86 IBT/SHSTK and ISA level, AArch64 BTI/PAC), the Go build ID and FDO packaging metadata. inventory.resources: The resources of a PE file (type, name, language, size and file offset of each) and the contents agents ask about: version information (file and product version and every StringFileInfo value such as CompanyName and OriginalFilename), string tables and the application manifest. inventory.macho: A Mach-O file's header and every load command with its fields (linked dylibs with versions, rpaths, install name, UUID, platform and minimum OS, SDK, entry point, linkedit tables, encryption), per slice, and its code signature: identifier, team, flags such as adhoc and linker-signed, hash type, entitlements, and every page hash recomputed over the file. inventory.pe: A PE file's exploit mitigations and load configuration: ASLR, high-entropy ASLR, DEP, Control Flow Guard, SafeSEH and forced-integrity bits from the header, and the load configuration directory (security cookie, SEH handler table, CFG check and function table, guard flags, enclave and volatile metadata pointers). inventory.model: The header of a GGUF or safetensors model file, whatever its size: format version, byte order, every metadata key with its value (long arrays such as a vocabulary as a length, the first elements and a sha256), the tensor table (name, shape, element type, offset, size) with a total parameter count and a count by quantisation type, and what is wrong with the file (tensors past its end, misaligned offsets). Filters tensors by name; pages with offset and limit. inventory.go: A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping. Functions filter by name and page with offset and limit. inventory.rust: A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit. Pass operation and its arguments; see session describe for one operation's schema.",
-  "operations": [
-   "inventory.native",
-   "inventory.overview",
-   "inventory.segments",
-   "inventory.symbols",
-   "inventory.procedures",
-   "inventory.notes",
-   "inventory.resources",
-   "inventory.macho",
-   "inventory.pe",
-   "inventory.model",
-   "inventory.go",
-   "inventory.rust"
-  ],
-  "annotations": {
-   "readOnlyHint": true,
-   "destructiveHint": false,
-   "idempotentHint": true,
-   "openWorldHint": false
-  }
- },
- {
-  "name": "read",
-  "description": "read.strings: Printable strings in any file (ASCII and UTF-16LE, at any offset), with their file offsets; optionally only those containing a search text. Pages with offset and limit. read.bytes: A slice of any file: `length` bytes from file offset `at`, as hex and a hexdump. search.bytes: Every file offset where a byte pattern occurs (hex with ?? wildcards, or text with optional ASCII case folding), overlapping matches included. Pages with offset and limit. read.address: Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it. read.symbol: Look up a symbol or procedure: by name, its address, size, file offset and section; by address, the symbol and procedure that contain it and the offset into them. read.entropy: Shannon entropy (bits per byte, 0 to 8) of any file: the whole file, each block of a fixed size, and for native binaries each section's bytes. High entropy suggests compressed or encrypted data. Blocks page with offset and limit. search.symbols: Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused). Its coverage is about the stored rows; session.index's says whether the target was read whole. Pass operation and its arguments; see session describe for one operation's schema.",
-  "operations": [
-   "read.strings",
-   "read.bytes",
-   "search.bytes",
-   "read.address",
-   "read.symbol",
-   "read.entropy",
-   "search.symbols"
-  ],
-  "annotations": {
-   "readOnlyHint": true,
-   "destructiveHint": false,
-   "idempotentHint": true,
-   "openWorldHint": false
-  }
- },
- {
-  "name": "session",
-  "description": "session.index: Store a target's symbols (inventory.symbols, every slice and page) in the program model, keyed by the SHA-256 of its bytes, for search.symbols. Indexing the same bytes again with the same reader is a no-op (reused). Pass operation and its arguments; see session describe for one operation's schema.",
-  "operations": [
-   "session.index"
-  ],
-  "annotations": {
-   "readOnlyHint": false,
-   "destructiveHint": false,
-   "idempotentHint": false,
-   "openWorldHint": false
-  }
- }
-]
+ ]
+}

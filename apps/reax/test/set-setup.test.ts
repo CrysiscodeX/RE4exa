@@ -20,7 +20,7 @@ import {
 import { join } from "node:path";
 import { test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
-import { doctor, homeFrom, setup, uninstall } from "../src/setup/index.ts";
+import { homeFrom, inspect, setup, uninstall } from "../src/setup/index.ts";
 import { writeCopy } from "../src/setup/state.ts";
 import { assertTemp, CLI, canonical, childEnv, FIXTURES, KEY, REAX, sha256, tempHome, tree } from "./set-helpers.ts";
 
@@ -111,8 +111,7 @@ test("[-RX-SET/idempotent] the CLI: setup without --yes writes nothing; with --y
   const entry = (JSON.parse(readFileSync(t.config, "utf8")) as { mcpServers: { reax: { args: string[] } } }).mcpServers
     .reax;
   assert.equal(entry.args[0], join(REAX, "bin", "reax.mjs"));
-  const doc = JSON.parse(cli("doctor", "--json").stdout) as { mcp_server: string; clients: { state: string }[] };
-  assert.equal(doc.mcp_server, "not_built");
+  const doc = JSON.parse(cli("doctor", "--json").stdout) as { clients: { state: string }[] };
   assert.equal(doc.clients[0]!.state, "configured");
   const un = cli("uninstall", "--yes", "--json");
   assert.equal(un.status, 0, un.stderr);
@@ -272,7 +271,7 @@ test("[-RX-SET/temp-home] with neither HOME nor USERPROFILE set, setup, uninstal
   const src = join(REAX, "src", "setup", "index.ts").replaceAll("\\", "/");
   const script = `const m = await import(${JSON.stringify(`file://${src.startsWith("/") ? "" : "/"}${src}`)});
 for (const f of [() => m.setup({ env: {}, yes: true }), () => m.uninstall({ env: {}, yes: true }), () => m.doctor({})]) {
-  try { f(); console.log("ok"); } catch (e) { console.log(e.code); }
+  try { await f(); console.log("ok"); } catch (e) { console.log(e.code); }
 }`;
   const r = spawnSync(process.execPath, [...NODE_ARGS, "--input-type=module", "-e", script], {
     env: { PATH: process.env.PATH ?? "", SystemRoot: process.env.SystemRoot ?? "", HOME: own, USERPROFILE: own },
@@ -383,7 +382,7 @@ test("[-RX-SET/uninstall-restore] a tampered record cannot steer uninstall: a ba
     assert.equal(readFileSync(out.file, "utf8"), out.bytes);
     assert.deepEqual(readFileSync(h.config), installed);
     assert.equal(existsSync(`${h.config}.reax-backup`), true);
-    assert.equal(doctor(h.env, ENTRY).clients[0]!.recorded, "invalid");
+    assert.equal(inspect(h.env, ENTRY).recorded, "invalid");
   }
   // the genuine record still works
   writeFileSync(rec, JSON.stringify(r));

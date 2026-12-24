@@ -1,7 +1,9 @@
-// The reax command line, on the operation registry. Until the MCP server exists (WP-3) this is how
-// agents and people call operations. The daemon (ADR 0007) has its own commands; it serves ping,
-// status and shutdown, and runs operations as jobs (ADR 0008), for the home in $REAX_HOME (or
-// <home>/.reax):
+// The reax command line, on the operation registry: how people and scripts call operations. MCP
+// clients call the same operations as tools through `reax mcp` (src/mcp/). The daemon (ADR 0007) has
+// its own commands; it serves ping, status and shutdown, and runs operations as jobs (ADR 0008), for
+// the home in $REAX_HOME (or <home>/.reax):
+//   reax mcp [--workspace dir]                             the MCP server on stdin and stdout; the
+//                       workspace is dir, else $CLAUDE_PROJECT_DIR, else the current directory
 //   reax serve [--tcp [--host 127.0.0.1|::1] [--port N]]   the daemon, in the foreground
 //   reax daemon start [--tcp ...]                          the same, detached; waits until it answers
 //   reax daemon ping | status | shutdown
@@ -15,15 +17,19 @@
 //   reax describe <operation>
 //   reax op <operation> [key=value ...] [--json '{"path":"..."}'] [--workspace dir]
 //        [--format text|json|jsonl|yaml|markdown|toon] [--filter-output a.b,c] [--token-limit N]
+//   reax --version | -V  reax's version, alone on one line
+//   reax --help | -h     the usage, on stdout; so does reax with no arguments
 //   reax --llms          every operation, its arguments and an example, for a model's context
 //   reax setup [--client claude-code] [--yes] [--json]      add reax's MCP entry to the client's
 //                       user configuration (ADR 0012); without --yes, print the plan and write nothing
 //   reax uninstall [--client claude-code] [--yes] [--json]  take it out again
-//   reax doctor [--json]                                     each client's state; changes nothing
+//   reax doctor [--json]  whether reax works on this machine, with a fix for each failed check, and
+//                       whether Claude Code has its entry; exit 0 when no check failed, else 1
 // key=value needs no quoting in any shell (sh, PowerShell, cmd), so it is the form agents are told
 // to use; a value that parses as JSON (a number, true, a list) is taken as JSON, else as a string.
 import { spawn } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { constants } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoreError, isCoreError } from "@re4exa/core/errors";
@@ -33,10 +39,11 @@ import { checkHome, files, POSIX, readSmall } from "./daemon/paths.ts";
 import { type DaemonOptions, startDaemon, validateBind } from "./daemon/server.ts";
 import { filterOutput } from "./format/filter.ts";
 import { FORMATS, type Format, limitTokens, render } from "./format/index.ts";
+import { serveStdio, workspaceDir } from "./mcp/stdio.ts";
 import { OPERATIONS, operation, runOperation } from "./ops/registry.ts";
 import type { JsonSchema, Operation, OpResult } from "./ops/types.ts";
 import { reaxHome } from "./pm/db.ts";
-import { CLIENTS, doctor, setup, uninstall } from "./setup/index.ts";
+import { CLIENTS, doctor, doctorText, reaxVersion, setup, uninstall } from "./setup/index.ts";
 
 /** Options that take a value; everything else after the operation name is key=value. */
 const VALUE_FLAGS = new Set(["--json", "--workspace", "--format", "--filter-output", "--token-limit"]);
@@ -167,6 +174,21 @@ async function serve(rest: string[], out: (s: string) => void): Promise<number> 
   await h.closed;
   process.off("SIGTERM", stop);
   process.off("SIGINT", stop);
+  return 0;
+}
+
+/** `reax mcp`: stdout carries only the protocol, so everything else goes to stderr. */
+async function mcp(rest: string[]): Promise<number> {
+  let dir: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] !== "--workspace") throw new UsageError(`unknown option ${rest[i]}`);
+    dir = rest[++i];
+    if (dir === undefined) throw new UsageError("--workspace needs a directory");
+  }
+  const workspace = workspaceDir(dir);
+  if (workspace === null) throw new UsageError(`--workspace ${dir} is not an existing directory`);
+  const log = (line: string) => void process.stderr.write(`${line}\n`);
+  await serveStdio({ input: process.stdin, output: process.stdout, workspace, log });
   return 0;
 }
 
@@ -321,26 +343,50 @@ async function daemonCommand(rest: string[], out: (s: string) => void): Promise<
   return null;
 }
 
-/** setup, uninstall and doctor: the home comes from this process's environment only. */
-function setupCommand(cmd: "setup" | "uninstall" | "doctor", rest: string[], out: (s: string) => void): number {
+async function doctorCommand(rest: string[], out: (s: string) => void): Promise<number> {
+  const bad = rest.find((a) => a !== "--json");
+  if (bad !== undefined) throw new UsageError(`unknown option ${bad}`);
+  // the checks' processes are in groups of their own, so Ctrl-C reaches only this process. The
+  // handlers stay until those have ended: a second signal must not leave one behind.
+  const stop = new AbortController();
+  let code = 0;
+  const onSignal = (s: NodeJS.Signals) => {
+    code = 128 + constants.signals[s];
+    stop.abort();
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const s of signals) process.on(s, onSignal);
+  let r: Awaited<ReturnType<typeof doctor>>;
+  try {
+    r = await doctor({ ...process.env }, { signal: stop.signal });
+  } finally {
+    for (const s of signals) process.off(s, onSignal);
+  }
+  if (code) return code;
+  out(rest.length ? JSON.stringify(r, null, 1) : doctorText(r));
+  return r.ok ? 0 : 1;
+}
+
+/** setup and uninstall: the home comes from this process's environment only. */
+function setupCommand(cmd: "setup" | "uninstall", rest: string[], out: (s: string) => void): number {
   let yes = false;
   let json = false;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === "--json") json = true;
-    else if (a === "--yes" && cmd !== "doctor") yes = true;
-    else if (a === "--client" && cmd !== "doctor" && i + 1 < rest.length) {
+    else if (a === "--yes") yes = true;
+    else if (a === "--client" && i + 1 < rest.length) {
       const c = rest[++i]!;
       if (!(CLIENTS as readonly string[]).includes(c))
         throw new UsageError(`--client is one of ${CLIENTS.join(", ")}, got ${c}`);
     } else throw new UsageError(`unknown option ${a}`);
   }
   const env = { ...process.env };
-  const r = cmd === "doctor" ? doctor(env) : cmd === "setup" ? setup({ env, yes }) : uninstall({ env, yes });
+  const r = cmd === "setup" ? setup({ env, yes }) : uninstall({ env, yes });
   const body = JSON.stringify(r, null, 1);
   // the result quotes the user's configuration file: data, never instructions
   out(json ? body : envelope(body, `reax ${cmd}`).text);
-  if (!json && cmd !== "doctor" && !yes) out("nothing was written; run again with --yes to apply");
+  if (!json && !yes) out("nothing was written; run again with --yes to apply");
   return 0;
 }
 
@@ -348,6 +394,10 @@ export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const out = (s: string) => process.stdout.write(`${s}\n`);
   try {
+    if (cmd === "--version" || cmd === "-V") {
+      out(reaxVersion());
+      return 0;
+    }
     if (cmd === "op" && rest[0] === "--list") {
       for (const o of OPERATIONS) out(`${o.name}\t${o.summary}`);
       return 0;
@@ -384,16 +434,18 @@ export async function main(argv: string[]): Promise<number> {
       printResult(r, op.untrusted, rest, out);
       return 0;
     }
-    if (cmd === "setup" || cmd === "uninstall" || cmd === "doctor") return setupCommand(cmd, rest, out);
+    if (cmd === "setup" || cmd === "uninstall") return setupCommand(cmd, rest, out);
+    if (cmd === "doctor") return await doctorCommand(rest, out);
+    if (cmd === "mcp") return await mcp(rest);
     if (cmd === "serve") return await serve(rest, out);
     if (cmd === "daemon") {
       const code = await daemonCommand(rest, out);
       if (code !== null) return code;
     }
-    process.stderr.write(
-      `usage: reax setup|uninstall [--client claude-code] [--yes] [--json] | reax doctor [--json] | reax serve [--tcp [--host 127.0.0.1|::1] [--port N]] | reax daemon start [--tcp ...] | reax daemon ping|status|shutdown | reax daemon run <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--timeout-ms N] [--format ...] [--filter-output ...] [--token-limit N] | reax daemon jobs | reax daemon cancel <job> | reax op --list | reax --llms | reax describe <operation> | reax op <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--format ${FORMATS.join("|")}] [--filter-output a.b,c] [--token-limit N]\n`,
-    );
-    return 2;
+    const help = cmd === undefined || cmd === "--help" || cmd === "-h";
+    const usage = `usage: reax setup|uninstall [--client claude-code] [--yes] [--json] | reax doctor [--json] | reax mcp [--workspace dir] | reax serve [--tcp [--host 127.0.0.1|::1] [--port N]] | reax daemon start [--tcp ...] | reax daemon ping|status|shutdown | reax daemon run <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--timeout-ms N] [--format ...] [--filter-output ...] [--token-limit N] | reax daemon jobs | reax daemon cancel <job> | reax op --list | reax --llms | reax --version | reax --help | reax describe <operation> | reax op <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--format ${FORMATS.join("|")}] [--filter-output a.b,c] [--token-limit N]`;
+    (help ? process.stdout : process.stderr).write(`${usage.replaceAll(" | reax ", "\n       reax ")}\n`);
+    return help ? 0 : 2;
   } catch (e) {
     if (e instanceof UsageError) {
       process.stderr.write(`${e.message}\n`);
