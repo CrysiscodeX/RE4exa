@@ -13,6 +13,7 @@ import { createProbeEngine } from "@re4exa/core/probes/engine";
 import { openTemp } from "@re4exa/core/testing/helpers";
 import { reaxProbes } from "../src/ops/probes.ts";
 import { OPERATIONS, runOperation } from "../src/ops/registry.ts";
+import { closePm } from "../src/pm/db.ts";
 import { goFunctions } from "../src/readers/go.ts";
 import { type LayoutSlice, layout, rangeFinder } from "../src/readers/layout.ts";
 import { capNotes, NAME_CAP, Names } from "../src/readers/limits.ts";
@@ -51,6 +52,7 @@ async function withDir(body: (run: Run) => Promise<void>) {
       return (await runOperation(op, { path: f, ...args }, { workspace: ws, home: join(ws, "home") })) as Result;
     });
   } finally {
+    closePm(join(ws, "home")); // session.index leaves pm.db open, and Windows can't remove an open file
     rmSync(ws, { recursive: true, force: true });
   }
 }
