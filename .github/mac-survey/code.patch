@@ -1,0 +1,4155 @@
+diff --git a/apps/reax/src/bench/backends/local.ts b/apps/reax/src/bench/backends/local.ts
+index cb71a59..a5bf362 100644
+--- a/apps/reax/src/bench/backends/local.ts
++++ b/apps/reax/src/bench/backends/local.ts
+@@ -14,8 +14,11 @@ import { randomBytes } from "node:crypto";
+ import { readdirSync, readFileSync, statSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
++import { isCoreError } from "@re4exa/core/errors";
+ import { envelope } from "@re4exa/core/policy/taint";
+ import { windowsSystem32Binary } from "@re4exa/core/vendor/orca-process-host/windows-system-binary";
++import { failureText } from "../../format/failure.ts";
++import { render } from "../../format/index.ts";
+ import { OPERATIONS, runOperation } from "../../ops/registry.ts";
+ import { type BenchConfig, DEFAULTS } from "./config.ts";
+ import type { Backend, BackendContext, BackendResult } from "./types.ts";
+@@ -408,11 +411,11 @@ async function callTool(ws: string, name: string, args: Record<string, unknown>)
+       if (!BENCH_OPERATIONS.some((o) => o.name === op)) return `error: ${op} is not one of reax_op's operations`;
+       // a home of its own that is never created: read operations do not create a store
+       const r = await runOperation(op, { path: String(args.path) }, { workspace: ws, home: BENCH_HOME });
+-      return `${envelope(r.text, r.operation).text}\ncoverage: ${r.coverage}${r.limitations.length ? `; limitations: ${r.limitations.join("; ")}` : ""}`;
++      return `${envelope(render("text", r), r.operation).text}\ncoverage: ${r.coverage === "complete" ? "complete" : "partial (see limitations)"}`;
+     }
+     return `unknown tool ${name}`;
+   } catch (e) {
+-    return `error: ${(e as Error).message}`;
++    return `error: ${isCoreError(e) ? failureText(e, name) : (e as Error).message}`;
+   }
+ }
+ 
+diff --git a/apps/reax/src/cli.ts b/apps/reax/src/cli.ts
+index eca0d86..de7cebe 100644
+--- a/apps/reax/src/cli.ts
++++ b/apps/reax/src/cli.ts
+@@ -37,6 +37,7 @@ import { envelope } from "@re4exa/core/policy/taint";
+ import { CALL_TIMEOUT_MS, daemonCall, daemonSession } from "./daemon/client.ts";
+ import { checkHome, files, POSIX, readSmall } from "./daemon/paths.ts";
+ import { type DaemonOptions, startDaemon, validateBind } from "./daemon/server.ts";
++import { failureText } from "./format/failure.ts";
+ import { filterOutput } from "./format/filter.ts";
+ import { FORMATS, type Format, limitTokens, render } from "./format/index.ts";
+ import { serveStdio, workspaceDir } from "./mcp/stdio.ts";
+@@ -238,8 +239,9 @@ async function startDetached(rest: string[], out: (s: string) => void): Promise<
+   throw new Error(`the daemon did not answer within ${START_WAIT_MS / 1000} s; see ${f.log}`);
+ }
+ 
+-/** One result as `reax op` prints it: format, filter, token limit, and the untrusted envelope. */
+-function printResult(
++/** One result as `reax op` prints it: format, filter, token limit, and the untrusted envelope. After
++ * the envelope comes, for text, one line of reax's own words. */
++export function printResult(
+   r: OpResult & { operation: string },
+   untrusted: boolean,
+   rest: string[],
+@@ -263,8 +265,19 @@ function printResult(
+   // machine formats keep target text inside JSON strings; the others reach a model as prose
+   const wrap = untrusted && format !== "json" && format !== "jsonl";
+   out(wrap ? envelope(body, r.operation).text : body);
+-  if (format === "text")
+-    out(`coverage: ${r.coverage}${limitations.length ? `; limitations: ${limitations.join("; ")}` : ""}`);
++  if (format === "text") out(`coverage: ${r.coverage === "complete" ? "complete" : "partial (see limitations)"}`);
++}
++
++/** Runs an operation for the command line: exit 0, or its failure on stderr and exit 1. */
++async function reported(operation: string, run: () => Promise<void>): Promise<number> {
++  try {
++    await run();
++    return 0;
++  } catch (e) {
++    if (e instanceof UsageError) throw e;
++    process.stderr.write(`${failureText(e, operation)}\n`);
++    return 1;
++  }
+ }
+ 
+ /** How long one job.wait asks the daemon to hold the reply, and the most waits one run makes. */
+@@ -296,32 +309,31 @@ async function daemonRun(rest: string[], out: (s: string) => void): Promise<numb
+   };
+   process.on("SIGINT", stop);
+   process.on("SIGTERM", stop);
+-  try {
+-    const sub = (await s.call("job.submit", {
+-      operation: name,
+-      args,
+-      workspace,
+-      ...(t !== undefined ? { timeoutMs: Number(t) } : {}),
+-    })) as { job: string };
+-    let done = false;
+-    for (let i = 0; i < RUN_MAX_WAITS && !done; i++) {
+-      const w = (await s.call("job.wait", { job: sub.job, timeoutMs: RUN_WAIT_MS }, RUN_WAIT_MS + CALL_TIMEOUT_MS)) as {
+-        done: boolean;
+-      };
+-      done = w.done;
++  return reported(name, async () => {
++    try {
++      const sub = (await s.call("job.submit", {
++        operation: name,
++        args,
++        workspace,
++        ...(t !== undefined ? { timeoutMs: Number(t) } : {}),
++      })) as { job: string };
++      let done = false;
++      for (let i = 0; i < RUN_MAX_WAITS && !done; i++) {
++        const wait = { job: sub.job, timeoutMs: RUN_WAIT_MS };
++        done = ((await s.call("job.wait", wait, RUN_WAIT_MS + CALL_TIMEOUT_MS)) as { done: boolean }).done;
++      }
++      if (!done) throw new Error(`job ${sub.job} did not finish within ${RUN_MAX_WAITS} waits; it is cancelled`);
++      const r = (await s.call("job.result", { job: sub.job })) as { result: OpResult & { operation: string } };
++      printResult(r.result, untrusted, rest, out);
++    } catch (e) {
++      if (stopped) throw new CoreError("job_cancelled", { reason: "disconnect" });
++      throw e;
++    } finally {
++      process.off("SIGINT", stop);
++      process.off("SIGTERM", stop);
++      s.close();
+     }
+-    if (!done) throw new Error(`job ${sub.job} did not finish within ${RUN_MAX_WAITS} waits; it is cancelled`);
+-    const r = (await s.call("job.result", { job: sub.job })) as { result: OpResult & { operation: string } };
+-    printResult(r.result, untrusted, rest, out);
+-    return 0;
+-  } catch (e) {
+-    if (stopped) throw new CoreError("job_cancelled", { reason: "disconnect" });
+-    throw e;
+-  } finally {
+-    process.off("SIGINT", stop);
+-    process.off("SIGTERM", stop);
+-    s.close();
+-  }
++  });
+ }
+ 
+ async function daemonCommand(rest: string[], out: (s: string) => void): Promise<number | null> {
+@@ -430,9 +442,9 @@ export async function main(argv: string[]): Promise<number> {
+       const args = opArgs(rest);
+       const workspace = flag(rest, "--workspace") ?? process.cwd();
+       const op = operation(rest[0]);
+-      const r = await runOperation(rest[0], args, { workspace });
+-      printResult(r, op.untrusted, rest, out);
+-      return 0;
++      return await reported(op.name, async () => {
++        printResult(await runOperation(op.name, args, { workspace }), op.untrusted, rest, out);
++      });
+     }
+     if (cmd === "setup" || cmd === "uninstall") return setupCommand(cmd, rest, out);
+     if (cmd === "doctor") return await doctorCommand(rest, out);
+diff --git a/apps/reax/src/format/failure.ts b/apps/reax/src/format/failure.ts
+new file mode 100644
+index 0000000..add3095
+--- /dev/null
++++ b/apps/reax/src/format/failure.ts
+@@ -0,0 +1,28 @@
++// A failed operation as text, the same for `reax op` and the MCP server.
++import { failureModes, isCoreError } from "@re4exa/core/errors";
++import { envelope } from "@re4exa/core/policy/taint";
++import { sanitizeJson } from "../mcp/sanitize.ts";
++import { oneLine } from "./index.ts";
++
++/** The most characters of an error's detail, and of its message or one string of the detail. */
++const DETAIL_CHARS = 6000;
++const STRING_CHARS = 1000;
++
++/** Outside the envelope stand reax's own words: for the code, how to fix it, and `hint`. The error's
++ * message and detail can quote the target or the request, or name files beside it, so they stand
++ * inside: the message on the first line, then the detail as JSON. What is cut or left out says so. */
++export function failureText(e: unknown, origin: string, hint?: string): string {
++  const mode = isCoreError(e) ? failureModes()[e.code]! : null;
++  const words = mode ? mode.message : "reax had an internal error";
++  const out = isCoreError(e) && mode ? [`${words} [${e.code}]`, `Fix: ${mode.fix}`] : [words];
++  if (hint) out.push(hint);
++  const inside: string[] = [];
++  const message = e instanceof Error ? e.message : String(e);
++  if (message !== words) inside.push(oneLine(String(sanitizeJson(message, STRING_CHARS).value)));
++  if (isCoreError(e) && e.detail) {
++    const d = JSON.stringify(sanitizeJson(e.detail, STRING_CHARS).value);
++    inside.push(d.length <= DETAIL_CHARS ? d : JSON.stringify({ detail_left_out: d.length }));
++  }
++  if (inside.length) out.push(envelope(inside.join("\n"), origin).text);
++  return out.join("\n");
++}
+diff --git a/apps/reax/src/format/index.ts b/apps/reax/src/format/index.ts
+index 5659af6..3d89a78 100644
+--- a/apps/reax/src/format/index.ts
++++ b/apps/reax/src/format/index.ts
+@@ -63,10 +63,22 @@ export function markdown(r: Rendered): string {
+   return out.join("\n");
+ }
+ 
++/** Text that can quote a name from a file, as one line: a name can hold a line break. */
++export function oneLine(s: string): string {
++  return s.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
++}
++
++/** The operation's text, after its limitations, one on each line: a token limit cuts the end. */
++function plain(r: Rendered): string {
++  if (!r.limitations.length) return r.text;
++  const lines = r.limitations.map((l) => `- ${oneLine(l)}`);
++  return ["limitations:", ...lines, r.text].join("\n");
++}
++
+ export function render(format: Format, r: Rendered): string {
+   switch (format) {
+     case "text":
+-      return r.text;
++      return plain(r);
+     case "json":
+       return JSON.stringify({ operation: r.operation, coverage: r.coverage, limitations: r.limitations, data: r.data });
+     case "jsonl": {
+diff --git a/apps/reax/src/mcp/server.ts b/apps/reax/src/mcp/server.ts
+index 0c8e8c2..b8ac92f 100644
+--- a/apps/reax/src/mcp/server.ts
++++ b/apps/reax/src/mcp/server.ts
+@@ -3,6 +3,7 @@
+ // Framing, queueing and the process's lifecycle are in stdio.ts.
+ import { isCoreError } from "@re4exa/core/errors";
+ import { envelope } from "@re4exa/core/policy/taint";
++import { failureText } from "../format/failure.ts";
+ import {
+   applyBudget,
+   firstRows,
+@@ -30,9 +31,7 @@ export const RESULT_CHARS = 40_000;
+ /** The characters a page's rows may always take, however long the part that does not page is: it
+  * comes with every page, so pages of a row or two would repeat it thousands of times. */
+ export const ROWS_CHARS = 20_000;
+-/** The most characters of an error's detail, of one string in it, and of the workspace path. */
+-const DETAIL_CHARS = 6000;
+-const DETAIL_STRING_CHARS = 1000;
++/** The most characters of the workspace path. */
+ const DIR_CHARS = 500;
+ 
+ export type Id = string | number | null;
+@@ -136,23 +135,19 @@ export function createServer(o: ServerOptions): McpServer {
+     o.log(`reax mcp: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+   }
+ 
+-  /** A failed operation as tool-result text. Detail can quote the target, so it is enveloped. */
++  /** A failed operation as tool-result text. An error without a code goes only to the log. */
+   function failure(op: Operation, e: unknown): string {
+     if (!isCoreError(e)) {
+       internal(e);
+       return "reax had an internal error; its server's stderr has the details";
+     }
+-    const out = [`${e.message} [${e.code}]`, `Fix: ${e.toJSON().fix}`];
+-    if (e.code === "path_outside_workspace")
+-      out.push(
+-        `This server reads only files inside ${quoted(o.workspace)}. Either copy the file into that directory, or register the server with \`--workspace <dir>\` naming a directory that holds it.`,
+-      );
+-    if (e.detail) {
+-      const d = JSON.stringify(sanitizeJson(e.detail, DETAIL_STRING_CHARS).value);
+-      const fits = d.length <= DETAIL_CHARS;
+-      out.push(envelope(fits ? d : JSON.stringify({ detail_left_out: d.length }), op.name).text);
+-    }
+-    return out.join("\n");
++    return failureText(
++      e,
++      op.name,
++      e.code === "path_outside_workspace"
++        ? `This server reads only files inside ${quoted(o.workspace)}. Either copy the file into that directory, or register the server with \`--workspace <dir>\` naming a directory that holds it.`
++        : undefined,
++    );
+   }
+ 
+   function request(id: Id, method: string, params: Record<string, unknown>): Opened {
+diff --git a/apps/reax/src/ops/formats.ts b/apps/reax/src/ops/formats.ts
+index 8c6f145..6379248 100644
+--- a/apps/reax/src/ops/formats.ts
++++ b/apps/reax/src/ops/formats.ts
+@@ -266,7 +266,7 @@ export const inventoryGo: Operation = {
+   tool: "inventory",
+   name: "inventory.go",
+   summary:
+-    "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping. Functions filter by name and page with offset and limit.",
++    "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping, each with its address (entry; null, with a limitation, when the file does not tell where the code starts). Functions filter by name and page with offset and limit.",
+   input: {
+     type: "object",
+     properties: {
+@@ -317,7 +317,7 @@ export const inventoryGo: Operation = {
+     if (outside)
+       limitations.push(`${outside} sections or segments run past the end of the file and could not be searched`);
+     if (go && !buildInfo) limitations.push("no build information (Go before 1.13, or removed)");
+-    if (go && !fns) limitations.push("no pclntab found: functions are not listed");
++    if (go && !fns) limitations.push("no pclntab of Go 1.16 or later could be read: functions are not listed");
+     if (fns) limitations.push(...fns.unread);
+     if (f.format === "macho-fat") limitations.push("only the first slice of a universal binary is read");
+     return {
+@@ -329,7 +329,7 @@ export const inventoryGo: Operation = {
+               (d) => `  dep ${d.path} ${d.version}${d.replace ? ` => ${d.replace.path} ${d.replace.version}` : ""}`,
+             ),
+             ...(buildInfo?.settings ?? []).map((x) => `  build ${x.key}=${x.value}`),
+-            ...p.items.map((x) => `  ${x.entry}  ${x.name}`),
++            ...p.items.map((x) => `  ${x.entry ?? "-"}  ${x.name}`),
+           ].join("\n")
+         : `${f.rel}: not a Go binary (no build information and no pclntab)`,
+       coverage: limitations.length ? "partial" : "complete",
+diff --git a/apps/reax/src/ops/layout.ts b/apps/reax/src/ops/layout.ts
+index 84df106..912420e 100644
+--- a/apps/reax/src/ops/layout.ts
++++ b/apps/reax/src/ops/layout.ts
+@@ -7,14 +7,17 @@ import "../errors.ts";
+ import {
+   addressToOffset,
+   entropy,
++  isObjectFile,
+   LAYOUT_FORMATS,
+   type LayoutSlice,
+   layout,
+   offsetToAddress,
+   pastEnd,
++  type Region,
+   sectionEntropy,
++  sectionsWith,
+ } from "../readers/layout.ts";
+-import { capNotes, prefixNotes } from "../readers/limits.ts";
++import { capNotes, prefixNotes, quote } from "../readers/limits.ts";
+ import { pageStream, SCAN_CAP } from "./bytes.ts";
+ import { ForwardReader, readHead, target } from "./file.ts";
+ import { PAGE_INPUT } from "./page.ts";
+@@ -28,7 +31,17 @@ const ARCH: JsonSchema = {
+   description: "Which slice of a universal binary (its architecture); the first slice if omitted",
+ };
+ 
+-function layoutOf(ctx: OpContext, path: unknown): { rel: string; abs: string; format: string; slices: LayoutSlice[] } {
++interface Loaded {
++  rel: string;
++  abs: string;
++  format: string;
++  size: number;
++  /** An ELF object file: an address is an offset in a section. */
++  object: boolean;
++  slices: LayoutSlice[];
++}
++
++function layoutOf(ctx: OpContext, path: unknown): Loaded {
+   const t = target(ctx, path);
+   const { bytes, size } = readHead(t.abs, NATIVE_CAP);
+   const format = identifyBytes(bytes.subarray(0, IDENTIFY_HEAD), t.rel, size).format;
+@@ -38,7 +51,7 @@ function layoutOf(ctx: OpContext, path: unknown): { rel: string; abs: string; fo
+       why: `a native binary (ELF, PE, Mach-O or WebAssembly); this file is ${format}`,
+     });
+   try {
+-    return { ...t, format, slices: layout(bytes, format) };
++    return { ...t, format, size, object: isObjectFile(bytes, format), slices: layout(bytes, format) };
+   } catch (e) {
+     throw new CoreError("bad_request", { field: "path", why: `its tables cannot be read: ${(e as Error).message}` });
+   }
+@@ -51,6 +64,59 @@ function pickSlice(slices: LayoutSlice[], arch: unknown): LayoutSlice {
+   return s;
+ }
+ 
++/** How many of the sections that have one address of an object file are named. */
++const PLACE_CAP = 20;
++
++/** read.address for an ELF object file, by address or (when that is null) by file offset. An address
++ * is an offset in a section there, so every loaded section that is longer has it: where several do,
++ * none is picked. */
++function inObject(l: Loaded, s: LayoutSlice, addr: bigint | null, from: number): OpResult {
++  const byAddress = addr !== null;
++  const asked = byAddress ? `0x${addr.toString(16)}` : `file offset ${from}`;
++  const found = byAddress
++    ? sectionsWith(s, addr)
++    : s.sections.filter((x) => x.offset !== null && from >= x.offset && from < x.offset + x.fileSize);
++  /** Where the address is in the file, if this section has bytes there. */
++  const offsetIn = (x: Region, at: bigint): number | null => {
++    if (x.offset === null || at >= BigInt(x.fileSize)) return null;
++    const o = x.offset + Number(at);
++    return o < l.size ? o : null;
++  };
++  const addressIn = (x: Region) => `0x${(from - x.offset!).toString(16)}`;
++  const describe = (x: Region) => {
++    if (!byAddress) return `${addressIn(x)} in it`;
++    const o = offsetIn(x, addr);
++    return o === null ? "no bytes in the file" : `file offset ${o}`;
++  };
++  const one = found.length === 1 ? found[0]! : null;
++  const offset = byAddress ? one && offsetIn(one, addr) : from;
++  const address = byAddress ? asked : one && addressIn(one);
++  const more = found.length - PLACE_CAP;
++  const several =
++    found.length > 1
++      ? `${byAddress ? `${asked} is an offset in a section, and ${found.length} sections have it` : `${asked} is in ${found.length} sections`}: ${found
++          .slice(0, PLACE_CAP)
++          .map((x) => `${quote(x.name)} (${describe(x)})`)
++          .join(", ")}${more > 0 ? `, and ${more} more` : ""}; none is picked`
++      : null;
++  let why: string | null = null;
++  if (several) why = `${found.length} sections have it`;
++  else if (!one) why = byAddress ? "no loaded section is that long" : "no section holds this offset";
++  else if (offset === null) why = `${quote(one.name)} has no bytes in the file there`;
++  const name = one?.name ?? null;
++  const answer = byAddress ? `file offset ${offset} (0x${offset?.toString(16)})` : address;
++  return {
++    data: { file: l.rel, arch: s.arch, address, offset, segment: name, section: name, why },
++    text: `${l.rel} ${s.arch}: ${several ?? `${asked} -> ${why ?? `${answer}, in ${name}`}`}`,
++    coverage: several || s.notes.length ? "partial" : "complete",
++    limitations: [
++      ...s.notes,
++      ...(several ? [several] : []),
++      `this is an object file: an address is an offset in its section${byAddress ? "; sections that are not loaded are left out" : ""}`,
++    ],
++  };
++}
++
+ const regionLine = (g: LayoutSlice["sections"][number]) =>
+   `  ${g.name || "(unnamed)"}${g.segment ? ` [${g.segment}]` : ""}  ${g.kind}  addr ${g.addr ?? "-"}  size ${g.size}  file ${g.offset ?? "-"}+${g.fileSize}  ${g.perms ?? ""}`;
+ 
+@@ -98,7 +164,7 @@ export const readAddress: Operation = {
+   tool: "read",
+   name: "read.address",
+   summary:
+-    "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it.",
++    "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it. In an ELF object file, where an address is an offset in a section, it names the sections that have it, 20 at most.",
+   input: {
+     type: "object",
+     properties: {
+@@ -135,6 +201,7 @@ export const readAddress: Operation = {
+       if (!/^(0x[0-9a-fA-F]+|\d+)$/.test(a))
+         throw new CoreError("bad_request", { field: "address", why: 'hex ("0x...") or decimal digits' });
+       const addr = BigInt(a);
++      if (l.object) return inObject(l, s, addr, 0);
+       const m = addressToOffset(s, addr);
+       const why =
+         m.region === null
+@@ -158,6 +225,7 @@ export const readAddress: Operation = {
+       };
+     }
+     const offset = args.offset as number;
++    if (l.object) return inObject(l, s, null, offset);
+     const m = offsetToAddress(s, offset);
+     const why = m.addr === null ? "no segment loads this offset" : null;
+     return {
+diff --git a/apps/reax/src/ops/native.ts b/apps/reax/src/ops/native.ts
+index 88fabc5..cb071b1 100644
+--- a/apps/reax/src/ops/native.ts
++++ b/apps/reax/src/ops/native.ts
+@@ -4,11 +4,11 @@
+ 
+ import { CoreError } from "@re4exa/core/errors";
+ import { normalizeArch } from "@re4exa/core/probes/arch";
+-import { NATIVE_CAP, parseElf } from "@re4exa/core/probes/builtin/elf";
++import { NATIVE_CAP, type NativeList, parseElf } from "@re4exa/core/probes/builtin/elf";
+ import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
+ import { parseMachO } from "@re4exa/core/probes/builtin/macho";
+ import { parsePe } from "@re4exa/core/probes/builtin/pe";
+-import { parseWasm } from "@re4exa/core/probes/builtin/wasm";
++import { parseWasm, wasmCuts } from "@re4exa/core/probes/builtin/wasm";
+ import { NATIVE_NAME_CAP } from "@re4exa/core/probes/util";
+ import "../errors.ts";
+ import { fatSlices, layout, pastEnd } from "../readers/layout.ts";
+@@ -56,6 +56,9 @@ function list(names: string[], total: number, parserComplete: boolean, limit: nu
+   };
+ }
+ 
++/** Whether core's parser read a list whole. */
++const whole = (r: { incomplete?: NativeList[] }, l: NativeList) => !r.incomplete?.includes(l);
++
+ export function inventoryBytes(
+   b: Uint8Array,
+   format: string,
+@@ -64,13 +67,8 @@ export function inventoryBytes(
+   const limitations: string[] = []; // each names something that could not be read
+   if (format === "elf") {
+     const e = parseElf(b, NATIVE_NAME_CAP); // past it a list says it is not complete
+-    // Every note the ELF parser writes means a table it could not read whole.
+-    const symbolsOk = !e.notes.some((n) => /symbol/.test(n));
+-    // The parser is silent about section names (its markers) and segments (the interpreter and the
+-    // library names) that lie outside the file; the layout says so.
+     const lay = layout(b, "elf")[0]!;
+     const outside = pastEnd(lay.segments, b.length);
+-    const linksOk = !outside && !e.notes.some((n) => /^dynamic string table|library names/.test(n));
+     return {
+       slices: [
+         {
+@@ -80,9 +78,9 @@ export function inventoryBytes(
+           interpreter: e.interpreter,
+           ownName: e.soname,
+           links: [...e.needed].sort(),
+-          linksComplete: linksOk,
+-          exports: list(e.exports.first, e.exports.count, symbolsOk, limit),
+-          imports: list(e.imports.first, e.imports.count, symbolsOk, limit),
++          linksComplete: !outside && whole(e, "links"),
++          exports: list(e.exports.first, e.exports.count, whole(e, "exports"), limit),
++          imports: list(e.imports.first, e.imports.count, whole(e, "imports"), limit),
+           markers: e.markers,
+         },
+       ],
+@@ -96,12 +94,10 @@ export function inventoryBytes(
+   if (format === "pe") {
+     const p = parsePe(b);
+     const imports = p.imports.flatMap((i) => i.functions.map((f) => `${i.dll}!${f}`));
+-    // The parser is silent about a delay-load directory or a name table it cannot map; reax's own
+-    // reader says so.
++    // what reax's own reader of the same tables could not read counts as well
+     const linkage = symbols(b, "pe")[0]!.linkage ?? [];
+-    const importsOk =
+-      !p.notes.some((n) => /^(import|exports and imports)/.test(n)) && !linkage.some((n) => /import/.test(n));
+-    const exportsOk = !p.notes.some((n) => /^export/.test(n)) && !linkage.some((n) => /export/.test(n));
++    const importsOk = whole(p, "imports") && !linkage.some((n) => /import/.test(n));
++    const exportsOk = whole(p, "exports") && !linkage.some((n) => /export/.test(n));
+     return {
+       slices: [
+         {
+@@ -143,7 +139,7 @@ export function inventoryBytes(
+         interpreter: null,
+         ownName: s.id,
+         links: s.dylibs.map((d) => d.name).sort(),
+-        linksComplete: !s.error && !notes.some((n) => /library names/.test(n)),
++        linksComplete: !s.error && whole(s, "links"),
+         exports: list(s.exports.names, s.exports.count, s.exports.complete, limit),
+         imports: list(s.imports.names, s.imports.count, s.imports.complete, limit),
+         markers: s.markers,
+@@ -153,10 +149,10 @@ export function inventoryBytes(
+   }
+   if (format === "wasm") {
+     const w = parseWasm(b);
+-    if (w.truncated) limitations.push("the module has more imports or exports than were read");
+-    const custom = layout(b, "wasm")[0]!.sections.filter((x) => x.type === 0).length;
+-    if (custom > w.customSections.length)
+-      limitations.push(`${custom} custom sections; the markers name the first ${w.customSections.length}`);
++    // its sections are not in this result, only the names of the custom ones, as markers
++    const { sections: _, customSections: custom, ...cut } = w.declared ?? {};
++    limitations.push(...wasmCuts({ ...w, declared: cut }));
++    if (custom) limitations.push(`${custom} custom sections; the markers name the first ${w.customSections.length}`);
+     const imports = w.imports.map((i) => `${i.module}.${i.name}`);
+     const exports = w.exports.map((e) => e.name);
+     return {
+@@ -168,9 +164,9 @@ export function inventoryBytes(
+           interpreter: null,
+           ownName: null,
+           links: [...new Set(w.imports.map((i) => i.module))].sort(),
+-          linksComplete: !w.truncated,
+-          exports: list(exports, exports.length, !w.truncated, limit),
+-          imports: list(imports, imports.length, !w.truncated, limit),
++          linksComplete: !cut.imports,
++          exports: list(exports, cut.exports ?? exports.length, true, limit),
++          imports: list(imports, cut.imports ?? imports.length, true, limit),
+           markers: w.customSections.map((c) => `custom:${c}`),
+         },
+       ],
+@@ -188,7 +184,8 @@ function render(file: string, format: string, slices: NativeSlice[]): string {
+   for (const s of slices) {
+     lines.push(`- ${s.arch} ${s.bits}-bit ${s.kind}${s.interpreter ? `, interpreter ${s.interpreter}` : ""}`);
+     if (s.ownName) lines.push(`  own name: ${s.ownName}`);
+-    lines.push(`  links (${s.links.length}): ${s.links.join(", ") || "none"}`);
++    const all = s.linksComplete ? "" : ", not all listed";
++    lines.push(`  links (${s.links.length}${all}): ${s.links.join(", ") || "none"}`);
+     const show = (label: string, l: NameList) =>
+       `  ${label} (${l.count}${l.complete ? "" : ", not all listed"}): ${l.names.slice(0, 50).join(", ") || "none"}${l.names.length > 50 ? ", ..." : ""}`;
+     lines.push(show("exports", s.exports), show("imports", s.imports));
+diff --git a/apps/reax/src/ops/symbols.ts b/apps/reax/src/ops/symbols.ts
+index ab70355..c8ff825 100644
+--- a/apps/reax/src/ops/symbols.ts
++++ b/apps/reax/src/ops/symbols.ts
+@@ -4,8 +4,8 @@ import { CoreError } from "@re4exa/core/errors";
+ import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
+ import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
+ import "../errors.ts";
+-import { LAYOUT_FORMATS, layout, offsetFinder, pastEnd, sectionEntropy } from "../readers/layout.ts";
+-import { capNotes, hiddenNote, splitNotes } from "../readers/limits.ts";
++import { LAYOUT_FORMATS, layout, offsetFinder, pastEnd, type Region, sectionEntropy } from "../readers/layout.ts";
++import { capNotes, hiddenNote, quote, splitNotes } from "../readers/limits.ts";
+ import { type Procedure, type Sym, type SymbolSlice, symbols } from "../readers/symbols.ts";
+ import { pageStream } from "./bytes.ts";
+ import { readHead, target } from "./file.ts";
+@@ -22,6 +22,8 @@ const ARCH: JsonSchema = {
+ };
+ /** Most symbols of one name read.symbol gives. */
+ const MATCH_CAP = 1000;
++/** Most sections of an object file read.symbol names for one offset. */
++const PLACE_CAP = 20;
+ const SEARCH: JsonSchema = { type: "string", maxLength: 1024, description: "Keep only names containing this text" };
+ 
+ function load(ctx: OpContext, path: unknown) {
+@@ -171,7 +173,8 @@ export const inventoryProcedures: Operation = {
+       text: [
+         `${l.rel} ${s.arch}: ${p.page.total} procedures${unnamed ? ` (${unnamed} unnamed)` : ""}${p.page.next !== null ? `; next offset ${p.page.next}` : ""}`,
+         ...p.items.map(
+-          (x) => `  ${x.addr}  ${x.size ?? "?"} bytes  ${x.name ?? `sub_${x.addr.slice(2)}`}  [${x.sources.join(",")}]`,
++          (x) =>
++            `  ${x.addr}  ${x.size ?? "?"} bytes${partsText(x)}  ${x.name ?? `sub_${x.addr.slice(2)}`}  [${x.sources.join(",")}]${s.places ? `  (${x.section})` : ""}`,
+         ),
+       ].join("\n"),
+       coverage,
+@@ -180,13 +183,139 @@ export const inventoryProcedures: Operation = {
+   },
+ };
+ 
++/** True when an address is in a range; one whose size is not known holds at least its start. */
++const holds = (x: { addr: string; size: number | null }, a: bigint) =>
++  BigInt(x.addr) <= a && a < BigInt(x.addr) + BigInt(x.size ?? 1);
++
++/** The procedure that holds an address, itself or in a part that lies apart from it; where several
++ * do, the one whose range starts nearest. */
+ function containing(procs: Procedure[], a: bigint): Procedure | null {
++  let best: Procedure | null = null;
++  let from = -1n;
++  for (const p of procs)
++    for (const x of p.parts ? [p, ...p.parts] : [p])
++      if (holds(x, a) && BigInt(x.addr) > from) {
++        best = p;
++        from = BigInt(x.addr);
++      }
++  return best;
++}
++
++/** The nearest procedure that starts at or below an address in the same section, when its size is not
++ * known: the address may be in it. */
++function perhaps(procs: Procedure[], sections: Region[], a: bigint): Procedure | null {
+   let best: Procedure | null = null;
+   for (const p of procs) {
+     const start = BigInt(p.addr);
+-    if (start <= a && p.size !== null && a < start + BigInt(p.size)) if (!best || start > BigInt(best.addr)) best = p;
++    if (start <= a && (!best || start > BigInt(best.addr))) best = p;
+   }
+-  return best;
++  if (!best || best.size !== null) return null;
++  const start = BigInt(best.addr);
++  const both = (x: Region) =>
++    x.name === best.section && x.addr !== null && [start, a].every((v) => holds({ addr: x.addr!, size: x.size }, v));
++  return sections.some(both) ? best : null;
++}
++
++/** True for a symbol that names code or data at its address, not a source file, a section, a value
++ * (absolute, common) or an offset in a thread's storage. */
++const namesPlace = (x: Sym) =>
++  x.addr !== null &&
++  x.name !== "" &&
++  x.section !== "*ABS*" &&
++  x.section !== "*COM*" &&
++  (x.kind === "function" || x.kind === "object" || (x.kind === "other" && x.section !== null));
++
++/** Tells whether a symbol without a size may name an address: at its own address, or where both are
++ * in the section it belongs to. */
++function sameSection(sections: Region[], a: bigint): (x: Sym) => boolean {
++  /** Where each section that holds the address starts, by the name a symbol gives it. */
++  const starts = new Map<string, bigint>();
++  for (const { segment, name, addr, size } of sections) {
++    if (addr === null || !holds({ addr, size }, a)) continue;
++    const key = segment === null ? name : `${segment},${name}`;
++    const before = starts.get(key);
++    if (before === undefined || BigInt(addr) < before) starts.set(key, BigInt(addr));
++  }
++  return (x) => BigInt(x.addr!) >= ((x.section === null ? undefined : starts.get(x.section)) ?? a);
++}
++
++/** The nearest symbol at or below an address that names code or data, and whether its size covers
++ * the address (null when it has none). A symbol without a size counts only where `own` allows it;
++ * if none that starts nearest may name the address, one whose size covers it does. */
++function nearest(
++  syms: readonly Sym[],
++  a: bigint,
++  own: (x: Sym) => boolean,
++  names = namesPlace,
++): { sym: Sym; delta: number; covers: boolean | null } | null {
++  let best: Sym | null = null;
++  let from = -1n;
++  let around: Sym | null = null;
++  let aroundFrom = -1n;
++  for (const x of syms) {
++    if (!names(x)) continue;
++    const start = BigInt(x.addr!);
++    if (start > a) continue;
++    const size = BigInt(x.size ?? 0);
++    if (start > aroundFrom && a < start + size) {
++      around = x;
++      aroundFrom = start;
++    }
++    if (start > from) {
++      best = null;
++      from = start;
++    }
++    if (start === from && !best && (size > 0n || own(x))) best = x;
++  }
++  const sym = best ?? around;
++  if (!sym) return null;
++  const delta = Number(a - BigInt(sym.addr!));
++  return { sym, delta, covers: sym.size !== null && sym.size > 0 ? delta < sym.size : null };
++}
++
++type Near = ReturnType<typeof nearest>;
++
++/** "name+0x10" for an address in a procedure ("name-0x10" in a part that lies before it), or else
++ * at a symbol. */
++function labelOf(proc: Procedure | null, near: Near, a: bigint): string | null {
++  if (proc) {
++    const delta = a - BigInt(proc.addr);
++    const far = delta < 0n ? `-0x${(-delta).toString(16)}` : `+0x${delta.toString(16)}`;
++    return `${proc.name || `sub_${proc.addr.slice(2)}`}${far}`;
++  }
++  return near && `${near.sym.name}+0x${near.delta.toString(16)}${near.covers === false ? " (past its end)" : ""}`;
++}
++
++const partsText = (p: Procedure) => {
++  if (!p.parts) return "";
++  const n = p.parts.length;
++  return `, and ${n} ${n === 1 ? "part" : "parts"} apart from it (${p.parts.reduce((sum, x) => sum + x.size, 0)} bytes)`;
++};
++
++/** namesPlace() for an object file, where a thread's variable is at an offset in its section too. */
++const namesOffset = (x: Sym) => namesPlace(x) || (x.kind === "tls" && x.name !== "");
++
++/** Every section of an object file that has a function or a symbol at an offset, functions first. */
++function placesAt(s: SymbolSlice, places: NonNullable<SymbolSlice["places"]>, a: bigint) {
++  const by = new Map<Region, { procs: Procedure[]; syms: Sym[] }>();
++  const group = (place: Region | null | undefined) => {
++    if (!place || a >= BigInt(place.size)) return undefined;
++    const g = by.get(place) ?? { procs: [], syms: [] };
++    by.set(place, g);
++    return g;
++  };
++  s.procedures.forEach((p, i) => {
++    group(places.procedures[i])?.procs.push(p);
++  });
++  s.symbols.forEach((x, i) => {
++    group(places.symbols[i])?.syms.push(x);
++  });
++  const found = [...by].map(([place, g]) => ({
++    place,
++    proc: containing(g.procs, a),
++    near: nearest(g.syms, a, () => true, namesOffset),
++  }));
++  return [...found.filter((x) => x.proc), ...found.filter((x) => !x.proc && x.near && x.near.covers !== false)];
+ }
+ 
+ export const readSymbol: Operation = {
+@@ -230,16 +359,31 @@ export const readSymbol: Operation = {
+     const s = slice(l.slices, args.arch);
+     const lay = layout(l.bytes, l.format).find((x) => x.arch === s.arch) ?? layout(l.bytes, l.format)[0]!;
+     const offsetOf = offsetFinder(lay);
+-    const fileOffset = (addr: string | null) =>
+-      addr === null ? null : l.format === "wasm" ? Number(BigInt(addr)) : offsetOf(BigInt(addr));
++    const { places } = s;
++    /** Where an address is in the file: in an object file, in its section. */
++    const fileOffset = (addr: string | null, place?: Region | null) => {
++      if (addr === null) return null;
++      const a = BigInt(addr);
++      if (!places) return l.format === "wasm" ? Number(a) : offsetOf(a);
++      if (!place || place.offset === null || a >= BigInt(place.fileSize)) return null;
++      const o = place.offset + Number(a);
++      return o < l.size ? o : null;
++    };
+     if (args.name !== undefined) {
+       const name = String(args.name);
+-      const syms = s.symbols.filter((x) => x.name === name);
++      const syms: { x: Sym; place: Region | null }[] = [];
++      s.symbols.forEach((x, i) => {
++        if (x.name === name) syms.push({ x, place: places?.symbols[i] ?? null });
++      });
+       const procs = s.procedures.filter((x) => x.name === name);
+-      const items = syms.slice(0, MATCH_CAP).map((x) => ({ ...x, offset: fileOffset(x.addr) }));
++      const items = syms.slice(0, MATCH_CAP).map(({ x, place }) => ({ ...x, offset: fileOffset(x.addr, place) }));
+       const more =
+         syms.length > MATCH_CAP ? [`${syms.length} symbols have this name; the first ${MATCH_CAP} are listed`] : [];
+-      const proc = procs[0] ?? (syms[0]?.addr ? containing(s.procedures, BigInt(syms[0].addr)) : null);
++      const first = syms[0];
++      const beside = places
++        ? s.procedures.filter((_, i) => first?.place && places.procedures[i] === first.place)
++        : s.procedures;
++      const proc = procs[0] ?? (first?.x.addr ? containing(beside, BigInt(first.x.addr)) : null);
+       return {
+         data: {
+           file: l.rel,
+@@ -257,7 +401,11 @@ export const readSymbol: Operation = {
+                   (x) =>
+                     `  ${x.defined ? `at ${x.addr} (file offset ${x.offset ?? "none"})` : `undefined${x.library ? `, from ${x.library}` : ""}`}  ${x.kind} ${x.bind}${x.size !== null ? `, ${x.size} bytes` : ""}${x.section ? `, in ${x.section}` : ""}  [${x.source}]`,
+                 ),
+-                ...(proc ? [`  procedure ${proc.addr}, ${proc.size ?? "?"} bytes [${proc.sources.join(",")}]`] : []),
++                ...(proc
++                  ? [
++                      `  procedure ${proc.addr}, ${proc.size ?? "?"} bytes${partsText(proc)} [${proc.sources.join(",")}]`,
++                    ]
++                  : []),
+               ].join("\n")
+             : `${l.rel} ${s.arch}: no symbol named ${JSON.stringify(name)}`,
+         ...claim([s], more),
+@@ -267,35 +415,56 @@ export const readSymbol: Operation = {
+     if (!/^(0x[0-9a-fA-F]+|\d+)$/.test(a))
+       throw new CoreError("bad_request", { field: "address", why: 'hex ("0x...") or decimal digits' });
+     const addr = BigInt(a);
+-    const proc = containing(s.procedures, addr);
+-    // the nearest defined symbol at or below the address, and whether its size covers it
+-    let sym: Sym | null = null;
+-    for (const x of s.symbols)
+-      if (x.defined && x.addr !== null && BigInt(x.addr) <= addr && (!sym || BigInt(x.addr) > BigInt(sym.addr!)))
+-        sym = x;
+-    const symDelta = sym ? Number(addr - BigInt(sym.addr!)) : null;
+-    const symCovers = sym !== null && sym.size !== null && sym.size > 0 ? symDelta! < sym.size : null;
+-    const delta = proc ? Number(addr - BigInt(proc.addr)) : null;
+-    const label = proc
+-      ? `${proc.name ?? `sub_${proc.addr.slice(2)}`}+0x${delta!.toString(16)}`
+-      : sym
+-        ? `${sym.name}+0x${symDelta!.toString(16)}${symCovers === false ? " (past its end)" : ""}`
+-        : null;
++    const at = `0x${addr.toString(16)}`;
++    let proc: Procedure | null = null;
++    let near: Near = null;
++    let place: Region | null = null;
++    /** What an object file has at the offset, when that is more than one thing. */
++    let several = "";
++    /** Set when the procedure is only the nearest start, and its size is not known. */
++    let unsure = "";
++    let cut = false;
++    if (places) {
++      const found = placesAt(s, places, addr);
++      const functions = found.filter((x) => x.proc);
++      const one = functions.length === 1 ? functions[0] : found.length === 1 ? found[0] : undefined;
++      if (one) ({ proc, near, place } = one);
++      if (found.length > 1) {
++        const list = found
++          .slice(0, PLACE_CAP)
++          .map((x) => `${quote(labelOf(x.proc, x.near, addr)!)} (${quote(x.place.name)})`);
++        cut = found.length > PLACE_CAP;
++        several = `${at} is an offset in a section, and ${found.length} sections have a symbol there: ${list.join(", ")}${cut ? `, and ${found.length - PLACE_CAP} more` : ""}; ${one ? "this result is for the first, the only function" : "none is picked: ask by name"}`;
++      }
++    } else {
++      proc = containing(s.procedures, addr);
++      near = nearest(s.symbols, addr, sameSection(lay.sections, addr));
++      if (!proc) {
++        proc = perhaps(s.procedures, lay.sections, addr);
++        if (proc)
++          unsure = `the size of ${quote(proc.name || `sub_${proc.addr.slice(2)}`)} is not known: ${at} may lie past its end, in a function this file does not list`;
++      }
++    }
++    const label = labelOf(proc, near, addr);
++    const { coverage, limitations } = claim([s], cut ? [several] : []);
++    if (several && !cut) limitations.push(several);
++    if (unsure) limitations.push(unsure);
+     return {
+       data: {
+         file: l.rel,
+         arch: s.arch,
+-        address: `0x${addr.toString(16)}`,
+-        offset: fileOffset(`0x${addr.toString(16)}`),
++        address: at,
++        offset: fileOffset(at, place),
+         label,
+         procedure: proc,
+-        delta,
+-        symbol: sym,
+-        symbolDelta: symDelta,
+-        symbolCovers: symCovers,
++        delta: proc ? Number(addr - BigInt(proc.addr)) : null,
++        symbol: near?.sym ?? null,
++        symbolDelta: near?.delta ?? null,
++        symbolCovers: near?.covers ?? null,
+       },
+-      text: `${l.rel} ${s.arch}: 0x${addr.toString(16)} is ${label ?? "in no known procedure or symbol"}`,
+-      ...claim([s]),
++      text: `${l.rel} ${s.arch}: ${label || !several ? `${at} is ${label ?? "in no known procedure or symbol"}${proc?.parts?.some((x) => holds(x, addr)) ? ", in a part that lies apart from it" : unsure ? ", if it is that long: its size is not known" : ""}` : several}`,
++      coverage,
++      limitations,
+     };
+   },
+ };
+diff --git a/apps/reax/src/readers/go.ts b/apps/reax/src/readers/go.ts
+index cfd1e97..48f5470 100644
+--- a/apps/reax/src/readers/go.ts
++++ b/apps/reax/src/readers/go.ts
+@@ -1,9 +1,10 @@
+ // Go binaries: the build information the toolchain embeds (.go.buildinfo: Go version, main
+ // module, dependencies with replacements and sums, build settings) and the pclntab function
+-// table, which keeps every function's name and entry address even when the symbol table is
+-// stripped (-ldflags=-s). Checked against Go's own debug/buildinfo and debug/gosym
+-// (scripts/oracle-go, bench/oracle/go.json).
+-import { type LayoutSlice, offsetFinder } from "./layout.ts";
++// table, which keeps every function's name and entry even when the symbol table is stripped
++// (-ldflags=-s). From Go 1.18 on an entry is an offset from the start of the program's code, which
++// the runtime's module data gives. Checked against Go's own debug/buildinfo and debug/gosym
++// (scripts/oracle-go) and the symbol table go tool nm reads (bench/oracle/go.json).
++import { type LayoutSlice, offsetFinder, type Region, rangeFinder } from "./layout.ts";
+ import { NAME_CAP, Names } from "./limits.ts";
+ 
+ export interface GoModule {
+@@ -23,21 +24,21 @@ export interface GoBuildInfo {
+ 
+ export interface GoFunc {
+   name: string;
+-  entry: string;
++  /** The address of its first instruction, or null when where the code starts is not known. */
++  entry: string | null;
+ }
+ 
+ const MAGIC = Buffer.from("\xff Go buildinf:", "latin1");
+ 
+-function uvarint(b: Uint8Array, o: number): { v: number; n: number } {
++/** The varint at `o` and how many bytes it takes, or null when it does not end in 10 bytes or in the file. */
++function uvarint(b: Uint8Array, o: number): { v: number; n: number } | null {
+   let v = 0;
+-  let shift = 0;
+   for (let i = 0; i < 10 && o + i < b.length; i++) {
+     const x = b[o + i]!;
+-    v += (x & 0x7f) * 2 ** shift;
++    v += (x & 0x7f) * 2 ** (7 * i);
+     if ((x & 0x80) === 0) return { v, n: i + 1 };
+-    shift += 7;
+   }
+-  throw new Error("a varint runs past the build information");
++  return null;
+ }
+ 
+ function parseModinfo(text: string): Omit<GoBuildInfo, "goVersion"> {
+@@ -78,8 +79,8 @@ const MODINFO_CAP = 1024 * 1024;
+  * `unread` gets a note when the module text is cut. */
+ export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string[] = []): GoBuildInfo | null {
+   const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+-  // a file can hold any number of false headers: what each names is decoded only once it starts as a
+-  // Go version does
++  // a file can hold any number of false headers: what each names is decoded only once the lengths
++  // after it read and it starts as a Go version does
+   const versionAt = (o: number, length: number): string | null => {
+     if (length > NAME_CAP || !/^(go|devel)/.test(buf.toString("latin1", o, o + Math.min(length, 5)))) return null;
+     return buf.toString("utf8", o, o + length);
+@@ -98,106 +99,395 @@ export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string
+     if (at + 32 > b.length) break;
+     const ptrSize = b[at + 14]!;
+     const flags = b[at + 15]!;
+-    try {
+-      if (flags & 2) {
+-        // Go 1.18+: the version and the module text follow inline, each with a varint length
+-        const v = uvarint(b, at + 32);
+-        const vs = at + 32 + v.n;
+-        const goVersion = versionAt(vs, v.v);
+-        if (goVersion === null) continue;
+-        const m = uvarint(b, vs + v.v);
+-        return { goVersion, ...module(vs + v.v + m.n, m.v) };
+-      }
+-      // Go 1.13-1.17: pointers to two Go string headers (data pointer, length)
+-      if (!s || (ptrSize !== 4 && ptrSize !== 8)) continue;
+-      const big = (flags & 1) !== 0;
+-      const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+-      const ptr = (o: number) => (ptrSize === 8 ? d.getBigUint64(o, !big) : BigInt(d.getUint32(o, !big)));
+-      offsetOf ??= offsetFinder(s);
+-      const str = (hdrAddr: bigint): { at: number; length: number } | null => {
+-        const ho = offsetOf!(hdrAddr);
+-        if (ho === null) return null;
+-        const data = offsetOf!(ptr(ho));
+-        return data === null ? null : { at: data, length: Number(ptr(ho + ptrSize)) };
+-      };
+-      const v = str(ptr(at + 16));
+-      const goVersion = v && versionAt(v.at, v.length);
+-      if (!goVersion) continue;
+-      const m = str(ptr(at + 16 + ptrSize));
+-      return { goVersion, ...(m ? module(m.at, m.length) : parseModinfo("")) };
+-    } catch {
+-      // a false match of the magic: keep looking
++    if (flags & 2) {
++      // Go 1.18+: the version and the module text follow inline, each with a varint length
++      const v = uvarint(b, at + 32);
++      const vs = v && at + 32 + v.n;
++      const m = v && uvarint(b, vs! + v.v);
++      const goVersion = m && versionAt(vs!, v.v);
++      if (goVersion) return { goVersion, ...module(vs! + v.v + m.n, m.v) };
++      continue;
+     }
++    // Go 1.13-1.17: pointers to two Go string headers (data pointer, length)
++    if (!s || (ptrSize !== 4 && ptrSize !== 8)) continue;
++    const big = (flags & 1) !== 0;
++    const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
++    const ptr = (o: number) => (ptrSize === 8 ? d.getBigUint64(o, !big) : BigInt(d.getUint32(o, !big)));
++    offsetOf ??= offsetFinder(s);
++    /** Where a string lies; null when its address is not in the file, undefined when its header is cut. */
++    const str = (hdrAddr: bigint): { at: number; length: number } | null | undefined => {
++      const ho = offsetOf!(hdrAddr);
++      if (ho === null) return null;
++      if (ho + 2 * ptrSize > b.length) return undefined;
++      const data = offsetOf!(ptr(ho));
++      return data === null ? null : { at: data, length: Number(ptr(ho + ptrSize)) };
++    };
++    const v = str(ptr(at + 16));
++    const m = str(ptr(at + 16 + ptrSize));
++    const goVersion = v && m !== undefined && versionAt(v.at, v.length);
++    if (goVersion) return { goVersion, ...(m ? module(m.at, m.length) : parseModinfo("")) };
+   }
+   return null;
+ }
+ 
+-/** Where the pclntab starts: a named section, else a scan for its header. */
+-function findPclntab(b: Uint8Array, s: LayoutSlice): number | null {
+-  const named = s.sections.find((x) => (x.name === ".gopclntab" || x.name === "__gopclntab") && x.offset !== null);
+-  if (named) return named.offset;
++/** Go's function table: its header, and where it lies. */
++interface Pclntab {
++  /** Its file offset. */
++  at: number;
++  /** The address it is loaded at, or null when no loaded part of the file holds it. */
++  addr: bigint | null;
++  version: string;
++  le: boolean;
++  ptrSize: number;
++  nfunc: number;
++  /** Its parts, as offsets from `at`: function names, compilation units, files, pc tables, functions. */
++  parts: number[];
++  /** True from Go 1.18 on: entries are 32-bit offsets from the start of the code, not addresses. */
++  offsets: boolean;
++  /** The start of the code as the header gives it: 0 from Go 1.26 on, or where a relocation holds it. */
++  textStart: bigint;
++}
++
++/** Turns what the table stores for a function into its address. */
++type Address = (stored: bigint) => bigint;
++/** How a pointer is stored: the bits that hold it, and what to add to them. */
++interface PointerForm {
++  mask: bigint;
++  base: bigint;
++}
++
++const PCLNTAB_VERSIONS = new Map([
++  [0xfffffff1, "1.20+"],
++  [0xfffffff0, "1.18-1.19"],
++  [0xfffffffa, "1.16-1.17"],
++]);
++/** The second is its name in position-independent files up to Go 1.25. */
++const PCLNTAB_NAMES = [".gopclntab", ".data.rel.ro.gopclntab", "__gopclntab"];
++const MAX_FUNCS = 4_000_000;
++/** Most pclntab headers tried, in a file that does not name the section. */
++const MAX_TABLES = 4096;
++/** Most words that point at a pclntab and are tried as the start of module data. */
++const MAX_RECORDS = 10_000;
++
++const wordAt = (d: DataView, o: number, size: number, le: boolean) =>
++  size === 8 ? d.getBigUint64(o, le) : BigInt(d.getUint32(o, le));
++
++/** The pclntab whose header is at `at`, or null when there is none of Go 1.16 or later. */
++function pclntabAt(d: DataView, at: number): Pclntab | null {
++  if (at + 8 > d.byteLength) return null;
++  const le = PCLNTAB_VERSIONS.has(d.getUint32(at, true));
++  const version = PCLNTAB_VERSIONS.get(d.getUint32(at, le));
++  const ptrSize = d.getUint8(at + 7);
++  if (version === undefined || d.getUint16(at + 4) !== 0 || ![1, 2, 4].includes(d.getUint8(at + 6))) return null;
++  if (ptrSize !== 4 && ptrSize !== 8) return null;
++  // 1.18+: nfunc, nfiles, textStart, then the five parts; 1.16-1.17: the same without textStart
++  const offsets = version !== "1.16-1.17";
++  const first = offsets ? 3 : 2;
++  if (at + 8 + (first + 5) * ptrSize > d.byteLength) return null;
++  const word = (i: number) => wordAt(d, at + 8 + i * ptrSize, ptrSize, le);
++  const nfunc = Number(word(0));
++  const parts = [0, 1, 2, 3, 4].map((i) => Number(word(first + i)));
++  if (nfunc > MAX_FUNCS || parts.some((p) => at + p >= d.byteLength)) return null;
++  return { at, addr: null, version, le, ptrSize, nfunc, parts, offsets, textStart: offsets ? word(2) : 0n };
++}
++
++/** What the table stores for function `i` (for i = nfunc, the end of the last), or null past the end of the file. */
++function storedEntry(d: DataView, t: Pclntab, i: number): bigint | null {
++  const size = t.offsets ? 4 : t.ptrSize;
++  const o = t.at + t.parts[4]! + i * 2 * size;
++  return o + size <= d.byteLength ? wordAt(d, o, size, t.le) : null;
++}
++
++/** The regions of the file that are loaded, by file offset, each with its address. */
++function loadedRegions(s: LayoutSlice): { start: number; end: number; addr: bigint }[] {
++  const regions = s.segments.length
++    ? s.segments.filter((g) => g.kind === "PT_LOAD" || g.kind.startsWith("LC_SEGMENT"))
++    : s.sections;
++  return regions.flatMap((g) =>
++    g.offset !== null && g.addr && g.perms !== null && g.fileSize > 0
++      ? [{ start: g.offset, end: g.offset + g.fileSize, addr: BigInt(g.addr) }]
++      : [],
++  );
++}
++
++/** The addresses that hold code: the executable sections, or the executable segments of a file that
++ * lists no such section. Mach-O sections have their segment's permissions, so there the attributes
++ * that mark instructions decide (S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS). */
++function codeRanges(s: LayoutSlice): { start: bigint; end: bigint }[] {
++  const runs = (r: Region) => r.addr !== null && r.size > 0 && r.perms?.[2] === "x";
++  const sections = s.sections.filter((r) => runs(r) && (r.segment === null || (r.flags & 0x80_0004) !== 0));
++  return (sections.length ? sections : s.segments.filter(runs)).map((r) => {
++    const start = BigInt(r.addr!);
++    return { start, end: start + BigInt(r.size) };
++  });
++}
++
++/** The forms a pointer may have in this file. In Mach-O it may be a chained fixup: the target in the
++ * low bits, as an address or as an offset from the image's own, with dyld's bits above it. */
++function pointerForms(s: LayoutSlice): PointerForm[] {
++  if (s.segments[0]?.kind !== "LC_SEGMENT_64") return [{ mask: (1n << 64n) - 1n, base: 0n }];
++  // the target has 36 bits, or up to 43 in arm64e's formats
++  const mask = (1n << 43n) - 1n;
++  const image = BigInt(s.segments.find((g) => g.offset === s.base && g.fileSize > 0)?.addr ?? 0);
++  return [{ mask, base: 0n }, ...(image ? [{ mask, base: image }] : [])];
++}
++
++/** Which of these tables is the program's, and where its functions are, from the module data that
++ * points at it (runtime.moduledata, whose first 24 words mean the same from Go 1.16 to 1.27). The
++ * record may be anywhere in the data, so every aligned word in [from, to) is looked at. When no
++ * table has one, `why` says what was found instead. */
++function moduleData(
++  d: DataView,
++  s: LayoutSlice,
++  tables: readonly Pclntab[],
++  from: number,
++  to: number,
++): { table: Pclntab; address: Address } | { why: string } {
++  const forms = pointerForms(s);
++  let offsetOf: ((addr: bigint) => number | null) | null = null;
++  let found: { table: Pclntab; address: Address; id: string } | null = null;
++  let tried = 0;
++  for (const size of [8, 4])
++    for (const le of [true, false]) {
++      // the table a stored word may point at, by the word's low 32 bits; `seen` rules most words out
++      const byWord = new Map<number, Pclntab>();
++      const seen = new Uint8Array(65_536);
++      for (const t of tables)
++        if (t.ptrSize === size && t.le === le && t.addr !== null)
++          for (const f of forms) {
++            const w = Number(BigInt.asUintN(32, t.addr - f.base));
++            if (!byWord.has(w)) byWord.set(w, t);
++            seen[w & 0xffff] = 1;
++          }
++      if (byWord.size === 0) continue;
++      const low = size === 8 && !le ? 4 : 0;
++      for (let o = from; o + 24 * size <= to; o += size) {
++        const w = d.getUint32(o + low, le);
++        if (seen[w & 0xffff] === 0) continue;
++        const table = byWord.get(w);
++        if (!table) continue;
++        if (++tried > MAX_RECORDS) return { why: `more than ${MAX_RECORDS} words of the file point at the pclntab` };
++        offsetOf ??= offsetFinder(s);
++        for (const f of forms) {
++          const m = recordAt(d, o, table, f, offsetOf);
++          if (!m) continue;
++          if (found && found.id !== m.id)
++            return { why: "module data records that agree with the pclntab contradict each other" };
++          found ??= { table, ...m };
++        }
++      }
++    }
++  return found ?? { why: "no module data that agrees with the pclntab was found" };
++}
++
++/** The addresses that the module data at `o` gives, if all it says of the table is so: where its
++ * header and parts are, how many entries it has, and the first and the last address it covers. */
++function recordAt(
++  d: DataView,
++  o: number,
++  t: Pclntab,
++  f: PointerForm,
++  offsetOf: (addr: bigint) => number | null,
++): { address: Address; id: string } | null {
++  const word = (i: number) => wordAt(d, o + i * t.ptrSize, t.ptrSize, t.le);
++  const pointer = (stored: bigint) => (stored & f.mask) + f.base;
++  // word 0 is the header; words 1, 4, 7, 10 and 13 its parts, and 16 the functions again
++  if (pointer(word(0)) !== t.addr) return null;
++  for (const [i, p] of [...t.parts, t.parts[4]!].entries())
++    if (pointer(word(1 + 3 * i)) !== t.addr + BigInt(p)) return null;
++  const first = storedEntry(d, t, 0);
++  const last = storedEntry(d, t, t.nfunc);
++  if (word(17) !== BigInt(t.nfunc + 1) || first === null || last === null) return null;
++  // words 20 to 22: the first function's address, the end of the last one, the start of the code
++  const agrees = (address: Address) => pointer(word(20)) === address(first) && pointer(word(21)) === address(last);
++  if (!t.offsets) return agrees(pointer) ? { address: pointer, id: `${t.at} ${f.base}` } : null;
++  const text = pointer(word(22));
++  const pieces = codePieces(d, o, t, text, pointer, offsetOf);
++  const address = (stored: bigint) => {
++    const p = pieces.find((x) => stored >= x.from && stored < x.to);
++    return p ? p.addr + stored - p.from : text + stored;
++  };
++  return agrees(address) ? { address, id: `${t.at} ${text}` } : null;
++}
++
++/** The pieces the code is in, when it is in several: Go splits large programs for some platforms
++ * (32-bit ARM, PPC64, Apple's arm64), and the system's linker may move the pieces apart. The module
++ * data lists each piece's offsets and address, after word 24 at a place that differs between Go versions. */
++function codePieces(
++  d: DataView,
++  o: number,
++  t: Pclntab,
++  text: bigint,
++  pointer: (stored: bigint) => bigint,
++  offsetOf: (addr: bigint) => number | null,
++): { from: bigint; to: bigint; addr: bigint }[] {
++  const word = (at: number, i: number) => wordAt(d, at + i * t.ptrSize, t.ptrSize, t.le);
++  for (let i = 24; i < 64 && o + (i + 3) * t.ptrSize <= d.byteLength; i++) {
++    const n = Number(word(o, i + 1));
++    if (n < 2 || n > 32 || word(o, i + 2) !== word(o, i + 1)) continue;
++    const at = offsetOf(pointer(word(o, i)));
++    if (at === null || at + n * 3 * t.ptrSize > d.byteLength) continue;
++    const pieces = Array.from({ length: n }, (_, k) => ({
++      from: word(at, 3 * k),
++      to: word(at, 3 * k + 1),
++      addr: pointer(word(at, 3 * k + 2)),
++    }));
++    if (pieces[0]!.from !== 0n || pieces[0]!.addr !== text) continue;
++    if (pieces.some((p, k) => p.to < p.from || (k > 0 && p.from < pieces[k - 1]!.to))) continue;
++    // the end of the last function is the end of the last piece, which belongs to it
++    pieces[n - 1]!.to++;
++    return pieces;
++  }
++  return [];
++}
++
++/** The relocation type that stands for "the load address plus the addend", by ELF machine. */
++const RELATIVE = new Map([
++  [21, 22], // PPC64
++  [22, 12], // S390
++  [62, 8], // X86_64
++  [183, 1027], // AARCH64
++  [243, 3], // RISCV
++  [258, 3], // LOONGARCH
++]);
++
++/** A copy of a 64-bit ELF file with those relocations applied, for the addresses it was linked at, or
++ * null when it has none. A linker may leave the words they are for 0 (lld does). */
++function relocated(b: Uint8Array, s: LayoutSlice): Uint8Array | null {
+   const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+-  for (let o = 0; o + 16 <= b.length; o += 4) {
+-    const m = d.getUint32(o, true);
+-    if (m !== 0xfffffff1 && m !== 0xfffffff0 && m !== 0xfffffffa) continue;
+-    if (b[o + 4] !== 0 || b[o + 5] !== 0) continue;
+-    if (![1, 2, 4].includes(b[o + 6]!) || ![4, 8].includes(b[o + 7]!)) continue;
+-    return o;
++  if (b.length < 64 || d.getUint32(0, false) !== 0x7f454c46 || b[4] !== 2) return null;
++  const le = b[5] !== 2;
++  const type = RELATIVE.get(d.getUint16(18, le));
++  const dynamic = s.segments.find((g) => g.kind === "PT_DYNAMIC" && g.offset !== null);
++  if (type === undefined || !dynamic) return null;
++  // DT_RELA (7) is the address of the relocations, DT_RELASZ (8) their size in bytes
++  let table: bigint | null = null;
++  let bytes = 0;
++  for (let o = dynamic.offset!; o + 16 <= Math.min(b.length, dynamic.offset! + dynamic.fileSize); o += 16) {
++    const tag = d.getBigUint64(o, le);
++    if (tag === 0n) break;
++    if (tag === 7n) table = d.getBigUint64(o + 8, le);
++    if (tag === 8n) bytes = Number(d.getBigUint64(o + 8, le));
+   }
+-  return null;
++  const offsetOf = offsetFinder(s);
++  const start = table === null ? null : offsetOf(table);
++  if (start === null || bytes < 24) return null;
++  const copy = new Uint8Array(b);
++  const out = new DataView(copy.buffer);
++  for (let o = start; o + 24 <= Math.min(b.length, start + bytes); o += 24) {
++    if (d.getBigUint64(o + 8, le) !== BigInt(type)) continue;
++    const at = offsetOf(d.getBigUint64(o, le));
++    if (at !== null && at + 8 <= copy.length) out.setBigUint64(at, d.getBigUint64(o + 16, le), le);
++  }
++  return copy;
++}
++
++interface Located {
++  d: DataView;
++  /** The program's function table, or the first in the file when no module data tells which it is. */
++  table: Pclntab;
++  /** How many were found. */
++  tables: number;
++  address: Address | null;
++  /** Why there is no `address`. */
++  why: string;
++}
++
++/** The program's function table and where its functions are. */
++function locate(b: Uint8Array, s: LayoutSlice): Located | null {
++  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
++  // the pclntab and the module data are both loaded; a file whose tables list nothing is searched whole
++  const loaded = loadedRegions(s);
++  const first = loaded.reduce((a, r) => Math.min(a, r.start), loaded.length ? b.length : 0);
++  const from = first - (first % 8);
++  const to = loaded.length ? loaded.reduce((a, r) => Math.max(a, Math.min(r.end, b.length)), 0) : b.length;
++  const found: Pclntab[] = [];
++  let tables = 0;
++  const add = (at: number) => {
++    const t = pclntabAt(d, at);
++    if (t && ++tables <= MAX_TABLES) found.push(t);
++  };
++  const named = s.sections.find((x) => PCLNTAB_NAMES.includes(x.name) && x.offset !== null);
++  if (named) add(named.offset!);
++  else
++    for (let o = from; o + 8 <= to; o += 4) {
++      const m = d.getUint32(o, true);
++      // the magic in either byte order: ff ff ff at one end
++      if (m >= 0xfffffff0 || (m & 0xffffff) === 0xffffff) add(o);
++    }
++  if (found.length === 0) return null;
++  const regionAt = rangeFinder(loaded);
++  for (const t of found) {
++    const r = regionAt(t.at);
++    t.addr = r && r.addr + BigInt(t.at - r.start);
++  }
++  const m = moduleData(d, s, found, from, to);
++  return "why" in m
++    ? { d, table: found[0]!, tables, address: null, why: m.why }
++    : { d, table: m.table, tables, address: m.address, why: "" };
+ }
+ 
+-/** Every function in the pclntab (Go 1.16+), in table order. */
++/** Every function in the pclntab (Go 1.16+), in table order. `unread` says what could not be read,
++ * and when the addresses could not be found or confirmed. */
+ export function goFunctions(
+   b: Uint8Array,
+   s: LayoutSlice,
+ ): { funcs: GoFunc[]; version: string; unread: string[] } | null {
+-  const at = findPclntab(b, s);
+-  if (at === null) return null;
+-  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+-  const magic = d.getUint32(at, true);
+-  const ptrSize = b[at + 7]!;
+-  const word = (i: number) => {
+-    const o = at + 8 + i * ptrSize;
+-    return ptrSize === 8 ? Number(d.getBigUint64(o, true)) : d.getUint32(o, true);
+-  };
+-  const v118 = magic === 0xfffffff1 || magic === 0xfffffff0;
+-  const nfunc = word(0);
+-  // 1.18+: nfunc, nfiles, textStart, funcnameOffset, cuOffset, filetabOffset, pctabOffset, pclnOffset
+-  // 1.16-1.17: nfunc, nfiles, funcnameOffset, cuOffset, filetabOffset, pctabOffset, pclnOffset
+-  const textStart = v118
+-    ? BigInt(ptrSize === 8 ? d.getBigUint64(at + 8 + 2 * ptrSize, true) : d.getUint32(at + 8 + 2 * ptrSize, true))
+-    : 0n;
+-  const funcname = at + word(v118 ? 3 : 2);
+-  const functab = at + word(v118 ? 7 : 6);
+-  if (nfunc > 4_000_000 || functab >= b.length || funcname >= b.length) return null;
+-  const funcs: GoFunc[] = [];
+-  const entSize = v118 ? 8 : 2 * ptrSize;
++  let at = locate(b, s);
++  if (at && !at.address) {
++    const copy = relocated(b, s);
++    if (copy) at = locate(copy, s);
++  }
++  if (!at) return null;
++  const { d, table: t, tables, why } = at;
++  let { address } = at;
+   const unread: string[] = [];
++  if (!address && tables > 1) {
++    const tried = tables > MAX_TABLES ? ` (the first ${MAX_TABLES} were tried)` : "";
++    unread.push(
++      `${tables} Go function tables were found, and which one is the program's is not known${tried}: the first is listed`,
++    );
++  }
++  const codeAt = rangeFinder(codeRanges(s));
++  if (!address && !t.offsets) address = (stored) => stored;
++  else if (!address && t.textStart !== 0n && codeAt(t.textStart)) {
++    address = (stored) => t.textStart + stored;
++    unread.push(`${why}: the addresses rest on the start of the code that the pclntab's own header gives`);
++  } else if (!address)
++    unread.push(`the start of the code was not found (${why}): the functions are listed without addresses`);
++
++  const funcs: GoFunc[] = [];
+   const names = new Names(b);
+-  for (let i = 0; i < nfunc; i++) {
+-    const e = functab + i * entSize;
+-    if (e + entSize > b.length) {
+-      unread.push(`${nfunc - i} functions of the pclntab lie past the end of the file`);
++  const functab = t.at + t.parts[4]!;
++  const nameStart = t.at + t.parts[0]!;
++  // the name table ends where the next part starts
++  const nameEnd = t.parts.reduce((a, p) => (p > t.parts[0]! ? Math.min(a, t.at + p) : a), b.length);
++  const size = t.offsets ? 4 : t.ptrSize;
++  let outside = 0;
++  let noRecord = 0;
++  let noName = 0;
++  for (let i = 0; i < t.nfunc; i++) {
++    const e = functab + i * 2 * size;
++    if (e + 2 * size > b.length) {
++      unread.push(`${t.nfunc - i} functions of the pclntab lie past the end of the file`);
+       break;
+     }
+-    const entry = v118
+-      ? textStart + BigInt(d.getUint32(e, true))
+-      : BigInt(ptrSize === 8 ? d.getBigUint64(e, true) : d.getUint32(e, true));
+-    const funcoff = v118
+-      ? d.getUint32(e + 4, true)
+-      : ptrSize === 8
+-        ? Number(d.getBigUint64(e + ptrSize, true))
+-        : d.getUint32(e + ptrSize, true);
+-    const fo = functab + funcoff;
+-    // the _func record: entry (u32 offset in 1.18+, uintptr before), then nameOff (i32)
+-    const nameOff = d.getInt32(fo + (v118 ? 4 : ptrSize), true);
+-    // names are UTF-8 (Go writes "·" in some generated names)
+-    funcs.push({ name: names.at(funcname + nameOff), entry: `0x${entry.toString(16)}` });
++    const entry = address?.(wordAt(d, e, size, t.le)) ?? null;
++    if (entry !== null && !codeAt(entry)) outside++;
++    // the function's record starts with its entry, as large as in the table; the offset of its name follows
++    const record = functab + Number(wordAt(d, e + size, size, t.le)) + size;
++    let name = "";
++    if (record + 4 > b.length) noRecord++;
++    else {
++      const o = nameStart + d.getInt32(record, t.le);
++      if (o < nameStart || o >= nameEnd) noName++;
++      // names are UTF-8 (Go writes "·" in some generated names)
++      else name = names.at(o, nameEnd);
++    }
++    funcs.push({ name, entry: entry === null ? null : `0x${entry.toString(16)}` });
+   }
+-  return {
+-    funcs,
+-    version: magic === 0xfffffff1 ? "1.20+" : magic === 0xfffffff0 ? "1.18-1.19" : "1.16-1.17",
+-    unread: [...unread, ...names.notes()],
+-  };
++  if (outside) unread.push(`${outside} functions have addresses outside the parts of the file marked executable`);
++  if (noRecord) unread.push(`${noRecord} functions have no name: their records lie past the end of the file`);
++  if (noName) unread.push(`${noName} functions have no name: their name offsets lie outside the pclntab's name table`);
++  return { funcs, version: t.version, unread: [...unread, ...names.notes()] };
+ }
+diff --git a/apps/reax/src/readers/layout.ts b/apps/reax/src/readers/layout.ts
+index 487c09b..e0f9a94 100644
+--- a/apps/reax/src/readers/layout.ts
++++ b/apps/reax/src/readers/layout.ts
+@@ -764,6 +764,18 @@ export function offsetToAddress(
+   return { addr: null, region: null, section };
+ }
+ 
++/** True for an ELF object file (ET_REL): until it is linked every section starts at address 0, so an
++ * address is an offset in one of them. */
++export const isObjectFile = (b: Uint8Array, format: string): boolean =>
++  format === "elf" && new Bytes(b, b[5] !== 2).u16(16) === 1;
++
++/** The loaded sections of an object file that have an offset, those with code first. */
++export function sectionsWith(s: LayoutSlice, at: bigint): Region[] {
++  const found = s.sections.filter((x) => (x.flags & 2) !== 0 && at < BigInt(x.size));
++  const code = (x: Region) => (x.flags & 4) !== 0;
++  return [...found.filter(code), ...found.filter((x) => !code(x))];
++}
++
+ function within(addr: bigint, start: string, size: number): boolean {
+   const s = BigInt(start);
+   return addr >= s && addr < s + BigInt(size);
+diff --git a/apps/reax/src/readers/limits.ts b/apps/reax/src/readers/limits.ts
+index c9884a1..6266fbd 100644
+--- a/apps/reax/src/readers/limits.ts
++++ b/apps/reax/src/readers/limits.ts
+@@ -66,13 +66,90 @@ export function repeatsName(text: string, value: unknown): boolean {
+   while (rest.length) {
+     const v = rest.pop();
+     if (typeof v !== "object" || v === null) continue;
+-    const inner: unknown[] = Array.isArray(v) ? v : Object.values(v);
+-    if (inner !== v) pairs -= inner.length;
+-    for (const x of inner) if (typeof x === "object" && x !== null) rest.push(x);
++    if (Array.isArray(v)) {
++      for (const x of v) if (typeof x === "object" && x !== null) rest.push(x);
++      continue;
++    }
++    // on an object of a million names this took half the time of Object.values (Node 24.22)
++    const names = Object.keys(v);
++    pairs -= names.length;
++    for (const name of names) {
++      const x = (v as Record<string, unknown>)[name];
++      if (typeof x === "object" && x !== null) rest.push(x);
++    }
+   }
+   return pairs > 0;
+ }
+ 
++/** What a note calls the type of a parsed JSON value. */
++export const jsonKind = (v: unknown): string =>
++  v === null
++    ? "null"
++    : Array.isArray(v)
++      ? "a list"
++      : typeof v === "object"
++        ? "an object"
++        : typeof v === "string"
++          ? "text"
++          : `a ${typeof v}`;
++
++/** One past the end of the JSON value that starts at `o`, or -1 when the text ends first (a number the
++ * text ends with may be cut, so it has no end either). It counts brackets and does not recurse: a value
++ * can be nested as deep as the text is long. */
++export function valueEnd(t: string, o: number): number {
++  let depth = 0;
++  let quoted = false;
++  for (let i = o; i < t.length; i++) {
++    const c = t.charCodeAt(i);
++    if (quoted) {
++      if (c === 0x5c) i++;
++      else if (c === 0x22) {
++        quoted = false;
++        if (depth === 0) return i + 1;
++      }
++    } else if (c === 0x22) quoted = true;
++    else if (c === 0x7b || c === 0x5b) depth++;
++    else if (c === 0x7d || c === 0x5d) {
++      // at depth 0 it closes what holds the value: a number, true, false or null ends before it
++      if (depth === 0) return i;
++      if (--depth === 0) return i + 1;
++    } else if (depth === 0 && (c === 0x2c || c <= 0x20)) return i;
++  }
++  return -1;
++}
++
++/** The members of the JSON object at `at`, in the order `t` has them, repeated names included: each
++ * name, and where its value starts and ends (valueEnd). It stops at the first thing that cannot be a
++ * member, so it also reads the start of a cut or damaged document. */
++export function* members(t: string, at: number): Generator<{ name: string; start: number; end: number }> {
++  const skipSpace = (i: number) => {
++    let j = i;
++    while (t.charCodeAt(j) <= 0x20) j++;
++    return j;
++  };
++  if (t[at] !== "{") return;
++  for (let i = at; i === at || t[i] === ","; ) {
++    const open = skipSpace(i + 1);
++    const close = t[open] === '"' ? valueEnd(t, open) : -1;
++    const colon = close < 0 ? -1 : skipSpace(close);
++    if (t[colon] !== ":") return;
++    const raw = t.slice(open, close);
++    let name = raw.slice(1, -1);
++    if (name.includes("\\")) {
++      try {
++        name = JSON.parse(raw) as string;
++      } catch {
++        return;
++      }
++    }
++    const start = skipSpace(colon + 1);
++    const end = valueEnd(t, start);
++    yield { name, start, end };
++    if (end < 0) return;
++    i = skipSpace(end);
++  }
++}
++
+ const utf8 = new TextDecoder("utf-8");
+ const utf16 = new TextDecoder("utf-16le");
+ 
+diff --git a/apps/reax/src/readers/macho.ts b/apps/reax/src/readers/macho.ts
+index 320555f..d67085f 100644
+--- a/apps/reax/src/readers/macho.ts
++++ b/apps/reax/src/readers/macho.ts
+@@ -179,7 +179,7 @@ function hashOf(type: number, data: Uint8Array): Buffer | null {
+ 
+ /** Digest length by hash type; a CodeDirectory's own hash size must agree. */
+ const HASH_SIZE: Record<number, number> = { 1: 20, 2: 32, 3: 20, 4: 48 };
+-/** Most load commands read (core's reader has the same bound). */
++/** Most load commands read. */
+ const COMMAND_CAP = 8192;
+ /** Bytes of each command's fixed fields, for the commands whose fields are read. */
+ const COMMAND_SIZE: Record<number, number> = {
+diff --git a/apps/reax/src/readers/model.ts b/apps/reax/src/readers/model.ts
+index 413e549..106bdbd 100644
+--- a/apps/reax/src/readers/model.ts
++++ b/apps/reax/src/readers/model.ts
+@@ -4,12 +4,13 @@
+ // that was itself cross-checked against the gguf package's reader (DECISION-LOG D-10).
+ import { createHash } from "node:crypto";
+ import { closeSync, openSync, readSync, statSync } from "node:fs";
+-import { capNotes, quote, repeatsName, setOwn } from "./limits.ts";
++import { capNotes, jsonKind, members, NAME_CAP, quote, repeatsName, setOwn } from "./limits.ts";
+ 
+ /** Bounds on what a hostile header can make the reader do. */
+ export const LIMITS = {
+   /** Header bytes scanned in all (a real 9B model's is about 6 MB). */
+   scan: 256 * 1024 * 1024,
++  /** Metadata keys read from a GGUF header, and metadata values that are not text shown from a safetensors one. */
+   metadataKeys: 4096,
+   tensors: 1 << 20,
+   dims: 8,
+@@ -62,7 +63,7 @@ export interface GgufTensor {
+   type: string;
+   /** From the start of the data section. */
+   offset: number;
+-  /** null for a type this reader has no size for. */
++  /** null for a type this reader has no size for, and for elements that do not fill whole blocks. */
+   bytes: number | null;
+ }
+ export interface ModelInfo {
+@@ -76,13 +77,15 @@ export interface ModelInfo {
+   dataOffset: number;
+   metadata: { key: string; type: string; value: GgufValue }[];
+   tensors: Tensor[];
+-  /** The elements of every tensor in `tensors`, as a decimal string; "0" when the table is cut. */
++  /** The elements of the tensors in `tensors`, as a decimal string, also when the tensor limit cut the
++   * table; "0" when the header could not be read to its end. */
+   parameters: string;
+   /** Tensor count by element type. */
+   types: Record<string, number>;
+   /** Things wrong with the file itself. */
+   problems: string[];
+-  /** Things this reader did not read (a cut table, a long value). */
++  /** Things this reader did not read (a cut table, a long value) or does not know (a tensor type), values
++   * that do not have the type the format gives them, and bytes of a safetensors file that no tensor has. */
+   notes: string[];
+ }
+ export interface Tensor {
+@@ -94,7 +97,8 @@ export interface Tensor {
+   bytes: number | null;
+ }
+ 
+-/** ggml type id -> name, elements per block, bytes per block. */
++/** ggml type id -> name, elements per block, bytes per block: every type of the gguf package 0.19.0, with
++ * the sizes its constants.py gives, but for Q8_1: 36 bytes in ggml's block_q8_1, 40 there (D-10). */
+ const GGML: Record<number, [string, number, number]> = {
+   0: ["F32", 1, 4],
+   1: ["F16", 1, 2],
+@@ -128,7 +132,23 @@ const GGML: Record<number, [string, number, number]> = {
+   34: ["TQ1_0", 256, 54],
+   35: ["TQ2_0", 256, 66],
+   39: ["MXFP4", 32, 17],
++  40: ["NVFP4", 64, 36],
++  41: ["Q1_0", 128, 18],
+ };
++/** The types of the GGUF keys this reader or inventory.model's summary uses, by the GGUF specification;
++ * llama.cpp's own writer (the gguf package 0.19.0) has the sizes as uint32, not uint64. A key that
++ * starts with a dot follows the architecture's name. */
++const GGUF_KEYS: [string, string[]][] = [
++  ["general.alignment", ["uint32"]],
++  ["general.architecture", ["string"]],
++  ["general.name", ["string"]],
++  ["general.file_type", ["uint32"]],
++  ["general.quantization_version", ["uint32"]],
++  [".context_length", ["uint32", "uint64"]],
++  [".block_count", ["uint32", "uint64"]],
++  [".embedding_length", ["uint32", "uint64"]],
++];
++const GGUF_ALIGNMENT = 32;
+ const VALUE_TYPES = [
+   "uint8",
+   "int8",
+@@ -144,6 +164,8 @@ const VALUE_TYPES = [
+   "int64",
+   "float64",
+ ];
++/** The bytes of one value of each type; 0 for text and arrays, which give their own length. */
++const VALUE_BYTES = [1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8];
+ 
+ /** Forward cursor over a Source with a bounded scan budget. */
+ class Cursor {
+@@ -153,6 +175,8 @@ class Cursor {
+   #start = 0;
+   readonly src: Source;
+   little = true;
++  /** Bools read whose byte is neither 0 nor 1. */
++  oddBools = 0;
+   /** sha256 contexts fed by every byte taken, innermost last. */
+   hashers: ReturnType<typeof createHash>[] = [];
+ 
+@@ -177,11 +201,13 @@ class Cursor {
+     return out;
+   }
+ 
+-  /** Advance over `n` bytes in 1 MiB steps, so a huge length costs time (and scan budget), not memory. */
+-  skip(n: number): void {
++  /** Advance over `n` bytes in 1 MiB steps, so a huge length costs time (and scan budget), not memory.
++   * `bools`: each byte is a bool, and one that is neither 0 nor 1 is counted. */
++  skip(n: number, bools = false): void {
+     for (let left = n; left > 0; ) {
+       const step = Math.min(left, 1 << 20);
+-      this.take(step);
++      const block = this.take(step);
++      if (bools) for (let i = 0; i < step; i++) if (block[i]! > 1) this.oddBools++;
+       left -= step;
+     }
+   }
+@@ -225,8 +251,11 @@ function ggufValue(c: Cursor, type: number, notes: string[], what: string, depth
+       return c.view(4).getInt32(0, c.little);
+     case 6:
+       return c.view(4).getFloat32(0, c.little);
+-    case 7:
+-      return c.view(1).getUint8(0) !== 0;
++    case 7: {
++      const b = c.view(1).getUint8(0);
++      if (b > 1) c.oddBools++;
++      return b !== 0;
++    }
+     case 8:
+       return ggufString(c, LIMITS.stringBytes, notes, what);
+     case 10:
+@@ -244,12 +273,16 @@ function ggufValue(c: Cursor, type: number, notes: string[], what: string, depth
+       const h = createHash("sha256");
+       c.hashers.push(h);
+       const first: GgufValue[] = [];
++      // elements past the sample are not kept: text and arrays are read to find where they end, and
++      // elements of one size are stepped over
++      const size = VALUE_BYTES[et]!;
++      const read = size ? Math.min(length, LIMITS.arraySample) : length;
+       try {
+-        for (let i = 0; i < length; i++) {
+-          // elements past the sample are read (to find where the array ends) but not kept
++        for (let i = 0; i < read; i++) {
+           const v = ggufValue(c, et, [], what, depth + 1);
+           if (i < LIMITS.arraySample) first.push(v);
+         }
++        c.skip((length - read) * size, et === 7);
+       } finally {
+         c.hashers.pop();
+       }
+@@ -260,6 +293,24 @@ function ggufValue(c: Cursor, type: number, notes: string[], what: string, depth
+   }
+ }
+ 
++/** One note that counts the metadata values that do not have the type GGUF gives them, if there are any. */
++function ggufFaults({ metadata, alignment }: ModelInfo, oddBools: number): string[] {
++  const arch = metadata.find((m) => m.key === "general.architecture")?.value;
++  const faults: string[] = [];
++  for (const [key, types] of GGUF_KEYS) {
++    const m = metadata.find((x) => x.key === (key[0] === "." ? `${arch}${key}` : key));
++    const zero = key === "general.alignment" && m?.value === 0;
++    if (!m || (types.includes(m.type) && !zero)) continue;
++    // null when the header was not read as far as the tensor table
++    const instead = key === "general.alignment" && alignment !== null ? ` (the default, ${alignment}, is used)` : "";
++    const name = key[0] === "." ? `<architecture>${key}` : key;
++    faults.push(`${name} is ${zero ? 0 : `${m.type}, not ${types.join(" or ")}`}${instead}`);
++  }
++  const n = faults.length + oddBools;
++  if (oddBools) faults.push(`${oddBools} bools are neither 0 nor 1 (shown as true)`);
++  return n ? [`${n} metadata values are not what GGUF gives them: ${faults.join("; ")}`] : [];
++}
++
+ export function ggufInfo(src: Source): ModelInfo {
+   const info: ModelInfo = {
+     format: "gguf",
+@@ -277,6 +328,8 @@ export function ggufInfo(src: Source): ModelInfo {
+     notes: [],
+   };
+   const c = new Cursor(src, 4);
++  /** The type numbers of the tensors listed whose type is not in GGML. */
++  const unknown: number[] = [];
+   try {
+     // a version number that large is the same number in the other byte order
+     const v = c.view(4);
+@@ -286,6 +339,7 @@ export function ggufInfo(src: Source): ModelInfo {
+     if (info.version < 2 || info.version > 3) {
+       // version 1 (before August 2023) used 32-bit lengths and is not read
+       info.problems.push(`GGUF version ${info.version} is not one this reader knows (2 and 3)`);
++      info.notes.push("the rest of the header is not read: its layout depends on the version");
+       return info;
+     }
+     const tensorCount = c.u64();
+@@ -306,8 +360,8 @@ export function ggufInfo(src: Source): ModelInfo {
+       info.notes.push("the tensor table follows the unread keys and was not read");
+       return info;
+     }
+-    const al = info.metadata.find((m) => m.key === "general.alignment")?.value;
+-    info.alignment = typeof al === "number" && al > 0 ? al : 32;
++    const al = info.metadata.find((m) => m.key === "general.alignment");
++    info.alignment = al?.type === "uint32" && al.value !== 0 ? (al.value as number) : GGUF_ALIGNMENT;
+     if (tensorCount > LIMITS.tensors) {
+       info.notes.push(`${tensorCount} tensors; the first ${LIMITS.tensors} are read`);
+     }
+@@ -333,6 +387,7 @@ export function ggufInfo(src: Source): ModelInfo {
+           `tensor ${quote(name)}: ${elements} elements is not a multiple of ${g[0]}'s block of ${g[1]}`,
+         );
+       const type = g ? g[0] : `unknown(${t})`;
++      if (!g) unknown.push(t);
+       info.types[type] = (info.types[type] ?? 0) + 1;
+       info.tensors.push({ name, type, dims, offset, bytes });
+     }
+@@ -347,33 +402,126 @@ export function ggufInfo(src: Source): ModelInfo {
+     if (unaligned.length) info.problems.push(`${unaligned.length} tensors are not at a multiple of ${info.alignment}`);
+   } catch (e) {
+     info.notes.push(`GGUF header: ${(e as Error).message}; what follows was not read`);
++  } finally {
++    // also after a return above
++    if (unknown.length)
++      info.notes.unshift(
++        `${unknown.length} tensors have a type this reader does not know, so their sizes are not given (the first is type ${unknown[0]})`,
++      );
++    info.notes = capNotes([...ggufFaults(info, c.oddBools), ...info.notes]);
++    info.problems = capNotes(info.problems);
+   }
+-  info.notes = capNotes(info.notes);
+-  info.problems = capNotes(info.problems);
+   return info;
+ }
+ 
+-const ST_BYTES: Record<string, number> = {
+-  BOOL: 1,
+-  U8: 1,
+-  I8: 1,
+-  F8_E5M2: 1,
+-  F8_E4M3: 1,
+-  I16: 2,
+-  U16: 2,
+-  F16: 2,
+-  BF16: 2,
+-  I32: 4,
+-  U32: 4,
+-  F32: 4,
+-  F64: 8,
+-  I64: 8,
+-  U64: 8,
++/** The bits of one element, by dtype: every dtype of the safetensors library, version 0.8.0 (Dtype and
++ * its bitsize in tensor.rs). */
++const ST_BITS: Record<string, number> = {
++  F4: 4,
++  F6_E2M3: 6,
++  F6_E3M2: 6,
++  BOOL: 8,
++  U8: 8,
++  I8: 8,
++  F8_E5M2: 8,
++  F8_E4M3: 8,
++  F8_E8M0: 8,
++  F8_E4M3FNUZ: 8,
++  F8_E5M2FNUZ: 8,
++  I16: 16,
++  U16: 16,
++  F16: 16,
++  BF16: 16,
++  I32: 32,
++  U32: 32,
++  F32: 32,
++  C64: 64,
++  F64: 64,
++  I64: 64,
++  U64: 64,
+ };
+ 
+ /** A list of whole numbers from 0 up, each exact as a JavaScript number. */
+ const wholes = (x: unknown): x is number[] => Array.isArray(x) && x.every((n) => Number.isSafeInteger(n) && n >= 0);
+ 
++/** Adds the entries of a safetensors header's __metadata__, which the format has as a map from text to
++ * text. Of the other values the first LIMITS.metadataKeys are shown, each as the JSON text the file
++ * has for it, up to NAME_CAP characters: a parsed number can differ from that text, and writing a
++ * deeply nested value again needs recursion. `repeats` says that the header repeats a name. */
++function safetensorsMetadata(info: ModelInfo, header: string, meta: unknown, repeats: boolean): void {
++  if (meta === undefined || meta === null) return; // the library reads null as no metadata
++  if (typeof meta !== "object" || Array.isArray(meta)) {
++    info.notes.push(`the header's __metadata__ is ${jsonKind(meta)}, not an object of text values; it is not shown`);
++    return;
++  }
++  const rows = new Map<string, { key: string; type: string; value: string }>();
++  let others = 0;
++  for (const key of Object.keys(meta)) {
++    const value = (meta as Record<string, unknown>)[key];
++    if (typeof value === "string") info.metadata.push({ key, type: "string", value });
++    else if (others++ < LIMITS.metadataKeys) {
++      const row = { key, type: "other", value: "" };
++      rows.set(key, row);
++      info.metadata.push(row);
++    }
++  }
++  if (!others) return;
++  let at = -1;
++  for (const m of members(header, header.indexOf("{"))) if (m.name === "__metadata__") at = m.start;
++  // of a repeated name the last entry is shown, as JSON.parse has it, so then every member is looked at
++  let left = repeats ? Number.POSITIVE_INFINITY : rows.size;
++  for (const m of members(header, at)) {
++    const row = rows.get(m.name);
++    if (row) row.value = header.slice(m.start, m.end);
++    if (row && --left === 0) break;
++  }
++  let cut = 0;
++  for (const row of rows.values()) {
++    if (row.value.length <= NAME_CAP) continue;
++    row.value = row.value.slice(0, NAME_CAP);
++    cut++;
++  }
++  const shown = others > rows.size ? `the first ${rows.size} are` : "they are";
++  const how = cut ? `, ${cut} of them cut to ${NAME_CAP} characters` : "";
++  info.notes.push(
++    `${others} metadata values are not text, as the format has them; ${shown} shown as their JSON text${how}`,
++  );
++}
++
++/** Says where the tensors do not fill the data as the safetensors library requires (validate in tensor.rs,
++ * 0.8.0): the first starts at 0, each of the others where the one before it ends, and the last ends the
++ * file. The result shows nothing else of the bytes that no tensor has, so they are a limitation. A tensor
++ * that ends before it starts, or past the end of the data, has a problem of its own. */
++function safetensorsLayout(info: ModelInfo, dataSize: number): void {
++  // by start, then size: an empty tensor may start where the next one does
++  const tensors = info.tensors.filter((t) => t.bytes! >= 0);
++  tensors.sort((a, b) => a.offset - b.offset || a.bytes! - b.bytes!);
++  let gaps = 0;
++  let missed = 0;
++  let firstGap = 0;
++  let inside = 0;
++  let firstInside = 0;
++  let at = 0;
++  for (const t of tensors) {
++    const start = Math.min(t.offset, dataSize);
++    if (start > at) {
++      if (!gaps++) firstGap = at;
++      missed += start - at;
++    } else if (t.offset < at && !inside++) firstInside = t.offset;
++    at = Math.max(at, t.offset + t.bytes!);
++  }
++  // positions and not names, so that these lines hold no text of the file
++  if (gaps)
++    info.notes.push(
++      `${missed} bytes before or between the tensors belong to none of them (gaps: ${gaps}, the first at byte ${firstGap} of the data)`,
++    );
++  if (at < dataSize) info.notes.push(`the last ${dataSize - at} bytes of the file belong to no tensor`);
++  if (inside)
++    info.problems.push(
++      `${inside} tensors start inside the bytes of an earlier one (the first at byte ${firstInside} of the data)`,
++    );
++}
++
+ export function safetensorsInfo(src: Source): ModelInfo {
+   const info: ModelInfo = {
+     format: "safetensors",
+@@ -398,14 +546,13 @@ export function safetensorsInfo(src: Source): ModelInfo {
+     info.dataOffset = 8 + n;
+     const text = new TextDecoder("utf-8").decode(src.read(8, n));
+     const json = JSON.parse(text) as Record<string, unknown>;
+-    if (repeatsName(text, json))
++    const repeats = repeatsName(text, json);
++    if (repeats)
+       info.notes.push("the header gives a name more than once in one object; what is shown is the last entry of each");
+-    const meta = json.__metadata__;
+-    if (meta && typeof meta === "object")
+-      for (const [key, value] of Object.entries(meta as Record<string, unknown>))
+-        info.metadata.push({ key, type: typeof value === "string" ? "string" : "other", value: String(value) });
++    safetensorsMetadata(info, text, json.__metadata__, repeats);
+     let params = 0n;
+     let unread = 0;
++    let cut = false;
+     const dataSize = src.size - info.dataOffset;
+     for (const [name, raw] of Object.entries(json)) {
+       if (name === "__metadata__") continue;
+@@ -428,18 +575,22 @@ export function safetensorsInfo(src: Source): ModelInfo {
+       }
+       if (info.tensors.length >= LIMITS.tensors) {
+         info.notes.push(`more than ${LIMITS.tensors} tensors; the rest were not read`);
++        cut = true;
+         break;
+       }
+       const [start, end] = t.data_offsets as [number, number];
+       let elements = 1n;
+       for (const d of t.shape) elements *= BigInt(d);
+       params += elements;
+-      const width = Object.hasOwn(ST_BYTES, t.dtype) ? ST_BYTES[t.dtype] : undefined;
+-      if (width !== undefined && Number(elements) * width !== end - start)
+-        info.problems.push(
+-          `tensor ${quote(name)}: ${elements} ${t.dtype} elements do not fill its ${end - start} bytes`,
+-        );
+-      if (width === undefined) info.problems.push(`tensor ${quote(name)}: unknown dtype ${t.dtype}`);
++      if (Object.hasOwn(ST_BITS, t.dtype)) {
++        const bits = elements * BigInt(ST_BITS[t.dtype]!);
++        if (bits % 8n !== 0n)
++          info.problems.push(`tensor ${quote(name)}: ${elements} ${t.dtype} elements do not fill whole bytes`);
++        else if (bits / 8n !== BigInt(end - start))
++          info.problems.push(
++            `tensor ${quote(name)}: ${elements} ${t.dtype} elements do not fill its ${end - start} bytes`,
++          );
++      } else info.problems.push(`tensor ${quote(name)}: unknown dtype ${quote(t.dtype)}`);
+       if (!(end >= start) || end > dataSize)
+         info.problems.push(`tensor ${quote(name)}: bytes ${start} to ${end} lie outside the data`);
+       setOwn(info.types, t.dtype, (Object.hasOwn(info.types, t.dtype) ? info.types[t.dtype]! : 0) + 1);
+@@ -447,6 +598,8 @@ export function safetensorsInfo(src: Source): ModelInfo {
+     }
+     if (unread)
+       info.notes.push(`tensors not read (see problems), and not counted in tensorCount or parameters: ${unread}`);
++    // a tensor that was not read may be the one that fills a gap
++    if (!unread && !cut) safetensorsLayout(info, dataSize);
+     info.tensors.sort((a, b) => a.offset - b.offset);
+     info.tensorCount = info.tensors.length;
+     info.parameters = params.toString();
+diff --git a/apps/reax/src/readers/rust.ts b/apps/reax/src/readers/rust.ts
+index dfa4024..134c38b 100644
+--- a/apps/reax/src/readers/rust.ts
++++ b/apps/reax/src/readers/rust.ts
+@@ -10,7 +10,7 @@
+ // the marker scan reads only read-only data sections, at most RUST_MARKER_CAP bytes in all.
+ import { constants, inflateSync } from "node:zlib";
+ import type { LayoutSlice, Region } from "./layout.ts";
+-import { quote, repeatsName } from "./limits.ts";
++import { jsonKind, members, quote, repeatsName, valueEnd } from "./limits.ts";
+ 
+ /** Most bytes the .dep-v0 document may inflate to (cargo-auditable's own reader allows 8 MiB). */
+ export const RUST_INFLATE_CAP = 8 * 1024 * 1024;
+@@ -58,7 +58,8 @@ export interface RustPackage {
+ export interface RustDeps {
+   /** The section the document was read from and where it is. */
+   section: { name: string; offset: number; size: number };
+-  /** The document's format version, or null when it could not be read. */
++  /** The document's format version (0 when a whole document gives none), or null when it could not be
++   * read. */
+   format: number | null;
+   packages: RustPackage[];
+   edges: number;
+@@ -162,82 +163,76 @@ export function inflateDeps(z: Uint8Array, cap: number): { text: Uint8Array | nu
+ 
+ type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+ 
+-/** The end of the JSON value starting at `o` (one past it), or -1 when the text ends first. */
+-function valueEnd(t: string, o: number): number {
+-  let depth = 0;
+-  let inStr = false;
+-  for (let i = o; i < t.length; i++) {
+-    const c = t.charCodeAt(i);
+-    if (inStr) {
+-      if (c === 0x5c) i++;
+-      else if (c === 0x22) inStr = false;
+-      continue;
++/** What can be read of a document JSON.parse refused: its format version, if one was found, and the
++ * objects of its first packages list up to the first that does not read whole (a cut or damaged
++ * document keeps the packages before the damage). */
++function salvage(t: string, max: number): { format?: Json; packages: Json[]; repeats: boolean; lists: number } {
++  const found: ReturnType<typeof salvage> = { packages: [], repeats: false, lists: 0 };
++  const parse = (from: number, to: number): Json | undefined => {
++    try {
++      return JSON.parse(t.slice(from, to)) as Json;
++    } catch {
++      return undefined;
+     }
+-    if (c === 0x22) inStr = true;
+-    else if (c === 0x7b || c === 0x5b) depth++;
+-    else if (c === 0x7d || c === 0x5d) {
+-      depth--;
+-      if (depth === 0) return i + 1;
+-      if (depth < 0) return -1;
++  };
++  for (const m of members(t, t.search(/\S/))) {
++    if (m.name === "format") {
++      found.repeats ||= found.format !== undefined;
++      found.format = m.end < 0 ? undefined : parse(m.start, m.end);
+     }
+-  }
+-  return -1;
+-}
+-
+-/** The objects of the "packages" array of a document JSON.parse refused, up to the first that
+- * does not read whole (a cut or damaged document keeps the packages before the damage). */
+-function salvage(t: string, max: number): { format: number | null; packages: Json[]; repeats: boolean } {
+-  const f = /"format"\s*:\s*(\d+)/.exec(t);
+-  const out: Json[] = [];
+-  let repeats = false;
+-  const m = /"packages"\s*:\s*\[/.exec(t);
+-  if (m) {
+-    let o = m.index + m[0].length;
+-    while (out.length < max) {
++    if (m.name !== "packages" || t[m.start] !== "[" || ++found.lists > 1) continue;
++    let o = m.start + 1;
++    while (found.packages.length < max) {
+       while (o < t.length && /[\s,]/.test(t[o]!)) o++;
+-      if (t[o] !== "{") break;
+-      const e = valueEnd(t, o);
+-      if (e < 0) break;
+-      try {
+-        const one = t.slice(o, e);
+-        const p = JSON.parse(one) as Json;
+-        out.push(p);
+-        repeats ||= repeatsName(one, p);
+-      } catch {
+-        break;
+-      }
++      const e = t[o] === "{" ? valueEnd(t, o) : -1;
++      const p = e < 0 ? undefined : parse(o, e);
++      if (p === undefined) break;
++      found.packages.push(p);
++      found.repeats ||= repeatsName(t.slice(o, e), p);
+       o = e;
+     }
+   }
+-  return { format: f ? Number(f[1]) : null, packages: out, repeats };
++  return found;
+ }
+ 
+ /** The packages and edges of an inflated document, every list bounded by `caps`. */
+ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<RustDeps, "section"> {
+   const notes: string[] = [];
++  // Required values that are missing, and values that do not have the type cargo-auditable's schema
++  // gives them (the crate auditable-serde: 0.9.0, and 0.4.0 for features, which later versions do not
++  // have), counted by what is wrong
++  const wrong = new Map<string, number>();
++  const fault = (what: string) => wrong.set(what, (wrong.get(what) ?? 0) + 1);
+   const t = utf8.decode(text);
+-  let format: number | null = null;
++  let version: Json | undefined;
+   let raw: Json[] = [];
+   let repeats = false;
++  let lists = 1;
++  let damage: string | null = null;
++  let doc: Json = null;
+   try {
+-    const doc = JSON.parse(t) as Json;
+-    repeats = repeatsName(t, doc);
+-    if (doc === null || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not an object");
+-    format = typeof doc.format === "number" ? doc.format : null;
+-    if (!Array.isArray(doc.packages)) notes.push("the .dep-v0 document has no packages list");
+-    else raw = doc.packages;
++    doc = JSON.parse(t) as Json;
+   } catch (e) {
+-    const s = salvage(t, caps.packages + 1);
+-    format = s.format;
+-    raw = s.packages;
+-    repeats = s.repeats;
++    damage = (e as Error).message.slice(0, 120);
++  }
++  if (damage !== null) {
++    ({ format: version, packages: raw, repeats, lists } = salvage(t, caps.packages + 1));
++    notes.push(`the .dep-v0 document is not valid JSON (${damage}); ${raw.length} packages read before the damage`);
++    if (version === undefined) notes.push("no format version was found in the damaged .dep-v0 document");
++  } else if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
++    notes.push(`the .dep-v0 document is valid JSON, but ${jsonKind(doc)} and not an object; no packages are read`);
++  } else {
++    repeats = repeatsName(t, doc);
++    version = doc.format === undefined ? 0 : doc.format;
++    if (Array.isArray(doc.packages)) raw = doc.packages;
++    else notes.push("the .dep-v0 document has no packages list");
++  }
++  if (repeats || lists > 1)
+     notes.push(
+-      `the .dep-v0 document is not valid JSON (${(e as Error).message.slice(0, 120)}); ${raw.length} packages read before the damage`,
++      `the .dep-v0 document gives a name more than once in one object; only the last entry of each is read${lists > 1 ? ", but of its packages lists the first" : ""}`,
+     );
+-  }
+-  if (repeats)
+-    notes.push("the .dep-v0 document gives a name more than once in one object; only the last entry of each is read");
+-  if (format === null) notes.push("the .dep-v0 document has no format version");
++  const whole = typeof version === "number" && Number.isInteger(version) && version >= 0 && version < 2 ** 32;
++  if (version !== undefined && !whole) fault("format version is not a whole number below 4294967296");
+   if (raw.length > caps.packages) {
+     notes.push(`the .dep-v0 document lists ${raw.length} packages; only the first ${caps.packages} are read`);
+     raw = raw.slice(0, caps.packages);
+@@ -246,10 +241,16 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
+   let edges = 0;
+   let outOfRange = 0;
+   let edgeCut = false;
+-  let notText = 0;
+-  const str = (v: Json | undefined, d: string) => {
+-    if (v !== undefined && typeof v !== "string") notText++;
+-    return typeof v === "string" ? v : d;
++  const str = (v: Json | undefined, d = "") => {
++    if (typeof v === "string") return v;
++    fault(
++      v === undefined ? "names, versions or sources are missing" : "names, versions, sources or kinds are not text",
++    );
++    return d;
++  };
++  const list = (v: Json | undefined): Json[] => {
++    if (v !== undefined && !Array.isArray(v)) fault("dependencies or features are not a list");
++    return Array.isArray(v) ? v : [];
+   };
+   for (let i = 0; i < raw.length; i++) {
+     const p = raw[i];
+@@ -258,25 +259,35 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
+       break;
+     }
+     const deps: number[] = [];
+-    for (const d of Array.isArray(p.dependencies) ? p.dependencies : []) {
++    for (const d of list(p.dependencies)) {
+       if (edges >= caps.edges) {
+         edgeCut = true;
+         break;
+       }
+-      if (typeof d !== "number" || !Number.isInteger(d) || d < 0 || d >= raw.length) {
++      if (typeof d !== "number") {
++        fault("dependency indices are not numbers");
++        continue;
++      }
++      if (!Number.isInteger(d) || d < 0 || d >= raw.length) {
+         outOfRange++;
+         continue;
+       }
+       deps.push(d);
+       edges++;
+     }
++    const features: string[] = [];
++    for (const x of list(p.features)) {
++      if (typeof x === "string") features.push(x);
++      else fault("features are not text");
++    }
++    if (p.root !== undefined && typeof p.root !== "boolean") fault("root marks are not true or false");
+     packages.push({
+       index: i,
+-      name: str(p.name, ""),
+-      version: str(p.version, ""),
+-      source: str(p.source, ""),
+-      kind: str(p.kind, "runtime"),
+-      features: Array.isArray(p.features) ? p.features.filter((x): x is string => typeof x === "string") : [],
++      name: str(p.name),
++      version: str(p.version),
++      source: str(p.source),
++      kind: p.kind === undefined ? "runtime" : str(p.kind, "runtime"),
++      features,
+       root: p.root === true,
+       dependencies: deps,
+       dependsOn: [],
+@@ -286,11 +297,14 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
+     p.dependsOn = p.dependencies.map((d) =>
+       packages[d] ? `${quote(packages[d].name)} ${quote(packages[d].version)}` : `#${d}`,
+     );
+-  if (notText) notes.push(`${notText} names, versions, sources or kinds are not text; they are left out`);
++  if (wrong.size)
++    notes.push(
++      `${[...wrong].map(([what, n]) => `${n} ${what}`).join(", ")}; such a field is shown empty or at the format's default, and such an entry of a list is left out`,
++    );
+   if (outOfRange)
+     notes.push(`${outOfRange} dependency indices are out of range (not a package of the list); they are left out`);
+   if (edgeCut) notes.push(`the dependency edges pass the ${caps.edges}-edge cap; the rest are not read`);
+-  return { format, packages, edges, notes };
++  return { format: whole ? (version as number) : null, packages, edges, notes };
+ }
+ 
+ /** The .dep-v0 data of one slice, or null when it has none. Never throws on damage. */
+diff --git a/apps/reax/src/readers/symbols.ts b/apps/reax/src/readers/symbols.ts
+index 4a87159..df11e6b 100644
+--- a/apps/reax/src/readers/symbols.ts
++++ b/apps/reax/src/readers/symbols.ts
+@@ -1,14 +1,17 @@
+ // The symbols of a native binary, and its procedures (function starts and sizes), from the file's
+ // own tables:
+ // - ELF: .symtab and .dynsym (with GNU symbol versions), and .eh_frame FDEs, which give function
+-//   ranges even in a stripped binary;
++//   ranges even in a stripped binary; an object file (.o, .ko) only by its symbols, each at an
++//   offset in its own section;
+ // - PE: the export directory, the import directory (each function's import-table slot) and, on
+-//   x64, .pdata, whose RUNTIME_FUNCTION entries give every non-leaf function's exact range;
++//   x64, .pdata, whose RUNTIME_FUNCTION entries give every non-leaf function's exact range; an
++//   entry whose unwind data is chained to another's is a part of that other function;
+ // - Mach-O: the LC_SYMTAB nlist entries (debugger stabs skipped, as nm does), the library of each
+ //   undefined symbol (two-level namespace), and LC_FUNCTION_STARTS;
+ // - WebAssembly: imports, exports, the "name" section and the code section's function bodies.
+-// Checked against llvm-nm, llvm-readobj and llvm-dwarfdump (bench/oracle/symbols.json).
+-import { fatSlices, type LayoutSlice, layout, rangeFinder, rvaToOffset } from "./layout.ts";
++// Checked against llvm-nm, llvm-readobj and llvm-dwarfdump (bench/oracle/symbols.json), and for
++// object files against GNU readelf (bench/oracle/functions.json).
++import { fatSlices, type LayoutSlice, layout, pastEnd, type Region, rangeFinder, rvaToOffset } from "./layout.ts";
+ import { capNotes, Names, quote } from "./limits.ts";
+ 
+ export interface Sym {
+@@ -23,7 +26,8 @@ export interface Sym {
+   section: string | null;
+   /** Where it was read: symtab, dynsym, nlist, export, import, wasm-name. */
+   source: string;
+-  /** ELF: the symbol version (GLIBC_2.2.5); hidden marks a non-default version (name@VER). */
++  /** ELF: the symbol version (GLIBC_2.2.5); hidden marks a version that is not the default one this
++   * file defines (name@VER): another file's, for a defined symbol, or one marked so. */
+   version: string | null;
+   versionHidden: boolean;
+   /** PE import: its DLL. Mach-O undefined: the dylib that provides it. */
+@@ -32,12 +36,15 @@ export interface Sym {
+ 
+ export interface Procedure {
+   addr: string;
+-  /** Bytes, where known; from the symbol, the unwind entry, or the distance to the next start. */
++  /** Bytes; from the symbol or the unwind entry, or, in a file that lists every start, the distance
++   * to the next one. Null when it is not known. */
+   size: number | null;
+   name: string | null;
+   /** Every table that names this start: symtab, dynsym, eh_frame, pdata, export, nlist, function-starts, wasm-code. */
+   sources: string[];
+   section: string | null;
++  /** PE: the ranges of its code that lie apart from it, in address order; absent when none do. */
++  parts?: { addr: string; size: number }[];
+ }
+ 
+ export interface SymbolSlice {
+@@ -51,6 +58,10 @@ export interface SymbolSlice {
+   linkage?: string[];
+   /** Facts about the file or the values (stripped, what an address means). Coverage stays complete. */
+   notes: string[];
++  /** Only for an ELF object file, whose addresses are offsets in a section, so that one address in
++   * two sections is two places: the section of each of `symbols` and `procedures`, in their order
++   * (null for one in no section: undefined, absolute, common). */
++  places?: { symbols: (Region | null)[]; procedures: (Region | null)[] };
+ }
+ 
+ const hex = (v: bigint | number) => `0x${v.toString(16)}`;
+@@ -101,10 +112,22 @@ function uleb(b: Uint8Array, o: number, end = b.length): { v: number; n: number
+   throw new Error("a LEB128 number runs past its table");
+ }
+ 
+-/** Procedures from several tables, one per start address, sizes from the most direct source. */
++/** A start that one table gives. */
++interface Entry {
++  addr: bigint;
++  size: number | null;
++  name: string | null;
++  source: string;
++  section?: string | null;
++  parts?: Procedure["parts"];
++}
++
++/** Procedures from several tables, one per start address, sizes from the most direct source. With
++ * `everyStart`, when the tables list every start, one without a size runs to the next. */
+ function mergeProcedures(
+-  entries: { addr: bigint; size: number | null; name: string | null; source: string; section?: string | null }[],
++  entries: Entry[],
+   sectionOf: (a: bigint) => { name: string; end: bigint } | null,
++  everyStart: boolean,
+ ): Procedure[] {
+   const by = new Map<bigint, Procedure & { _a: bigint }>();
+   for (const e of entries) {
+@@ -117,9 +140,11 @@ function mergeProcedures(
+         name: e.name,
+         sources: [e.source],
+         section: e.section ?? sectionOf(e.addr)?.name ?? null,
++        ...(e.parts ? { parts: e.parts } : {}),
+       });
+       continue;
+     }
++    if (e.parts && !p.parts) p.parts = e.parts;
+     if (!p.sources.includes(e.source)) p.sources.push(e.source);
+     if (p.name === null && e.name) p.name = e.name;
+     if ((p.size === null || p.size === 0) && e.size) p.size = e.size;
+@@ -129,6 +154,10 @@ function mergeProcedures(
+   for (let i = 0; i < sorted.length; i++) {
+     const p = sorted[i]!;
+     if (p.size !== null && p.size > 0) continue;
++    if (!everyStart) {
++      p.size = null;
++      continue;
++    }
+     const sec = sectionOf(p._a);
+     const next = sorted[i + 1]?._a;
+     const end = sec ? (next !== undefined && next < sec.end ? next : sec.end) : next;
+@@ -137,6 +166,10 @@ function mergeProcedures(
+   return sorted.map(({ _a, ...p }) => p);
+ }
+ 
++/** The note for a file whose functions are known only by their symbols or exports. */
++const noStarts = (table: string, by: string) =>
++  `this file has no table of function starts (${table}), so only functions with ${by} are listed and their sizes are not known`;
++
+ function sectionFinder(s: LayoutSlice) {
+   const secs = s.sections
+     .filter((x) => x.addr !== null && x.size > 0)
+@@ -187,12 +220,16 @@ function elfSections(r: R, is64: boolean, s: LayoutSlice): ElfSec[] {
+ /** Most records read from the version tables, whose links can point at each other. */
+ const VERSION_CAP = 100_000;
+ 
+-/** GNU symbol versions for .dynsym: the [name, hidden] of a symbol index, null when it has none, or
+- * undefined when it names a version that could not be read. */
+-function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | null | undefined {
++/** GNU symbol versions for .dynsym: the name of a symbol index's version, whether it is marked
++ * hidden and whether this file defines it; null when it has none, or undefined when it names a
++ * version that could not be read. */
++function elfVersions(
++  r: R,
++  secs: ElfSec[],
++): (i: number) => { name: string; hidden: boolean; own: boolean } | null | undefined {
+   const versym = secs.find((s) => s.type === 0x6fffffff);
+   if (!versym) return () => null;
+-  const names = new Map<number, string>();
++  const names = new Map<number, { name: string; own: boolean }>();
+   let room = VERSION_CAP;
+   for (const s of secs) {
+     const strtab = secs[s.link];
+@@ -204,7 +241,7 @@ function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | n
+         const cnt = r.u16(o + 2);
+         let a = o + r.u32(o + 8);
+         for (let k = 0; k < cnt && r.ok(a, 16) && room-- > 0; k++) {
+-          names.set(r.u16(a + 6) & 0x7fff, str(r.u32(a + 8)));
++          names.set(r.u16(a + 6) & 0x7fff, { name: str(r.u32(a + 8)), own: false });
+           const next = r.u32(a + 12);
+           if (!next) break;
+           a += next;
+@@ -219,7 +256,7 @@ function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | n
+         const flags = r.u16(o + 2);
+         const ndx = r.u16(o + 4);
+         const aux = o + r.u32(o + 12);
+-        if (r.ok(aux, 8) && (flags & 1) === 0) names.set(ndx & 0x7fff, str(r.u32(aux)));
++        if (r.ok(aux, 8) && (flags & 1) === 0) names.set(ndx & 0x7fff, { name: str(r.u32(aux)), own: true });
+         const next = r.u32(o + 16);
+         if (!next) break;
+         o += next;
+@@ -232,17 +269,32 @@ function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | n
+     const v = r.u16(o);
+     const idx = v & 0x7fff; // 0 and 1 are the reserved local and global versions: no name
+     if (idx < 2) return null;
+-    const name = names.get(idx);
+-    return name === undefined ? undefined : [name, (v & 0x8000) !== 0];
++    const found = names.get(idx);
++    return found && { ...found, hidden: (v & 0x8000) !== 0 };
+   };
+ }
+ 
++/** e_type of an object file, which the linker has not placed: every section starts at address 0. */
++const ET_REL = 1;
++/** A symbol's section number when the real one does not fit its 16 bits: SHT_SYMTAB_SHNDX has it. */
++const SHN_XINDEX = 0xffff;
++
+ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+   const is64 = b[4] === 2;
+   const r = new R(b, b[5] !== 2);
+   const unread = [...s.notes];
+   const notes: string[] = [];
+   const secs = elfSections(r, is64, s);
++  const places: SymbolSlice["places"] = r.u16(16) === ET_REL ? { symbols: [], procedures: [] } : undefined;
++  /** The table of section numbers that belongs to a symbol table. */
++  const wide = new Map(secs.filter((x) => x.type === 18).map((x) => [secs[x.link], x]));
++  /** An object file's functions, by section (null: absolute). */
++  const inPlace = new Map<Region | null, Entry[]>();
++  let noSection = 0;
++  let outside = 0;
++  // a function without a size is taken to run to the next one where a whole .symtab or a whole
++  // unwind table was read; dynamic symbols alone do not name the functions between them
++  let everyStart = false;
+   const versionOf = elfVersions(r, secs);
+   // tables that do not overlap hold no more entries than the file has room for
+   let room = Math.floor(b.length / (is64 ? 24 : 16));
+@@ -258,7 +310,8 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+     const count = Math.floor(tab.size / tab.entsize);
+     let noName = 0;
+     let noVersion = 0;
+-    for (let i = 1; i < count; i++) {
++    let i = 1;
++    for (; i < count; i++) {
+       const o = tab.offset + i * tab.entsize;
+       if (!r.ok(o, ent)) {
+         unread.push(`${table} is cut after ${i} of ${count} entries`);
+@@ -273,10 +326,17 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+       const type = info & 0xf;
+       const bind = info >> 4;
+       const defined = shndx !== 0;
++      let place: Region | null = null;
++      if (places && defined && shndx !== 0xfff1 && shndx !== 0xfff2) {
++        const x = shndx === SHN_XINDEX ? wide.get(tab) : undefined;
++        const at = x && i * 4 + 4 <= x.size && r.ok(x.offset + i * 4, 4) ? r.u32(x.offset + i * 4) : 0;
++        place = s.sections[at || (shndx < 0xff00 ? shndx : -1)] ?? null;
++        if (!place) noSection++;
++      }
+       const v = tab.type === 11 ? versionOf(i) : null;
+       if (v === undefined) noVersion++;
+       if (nameOff !== 0 && (nameOff >= strtab.size || !r.ok(strtab.offset + nameOff, 1))) noName++;
+-      symbols.push({
++      const sym: Sym = {
+         name: nameOff < strtab.size ? r.cstr(strtab.offset + nameOff, strtab.offset + strtab.size) : "",
+         addr: defined ? hex(value) : null,
+         size: defined ? size : null,
+@@ -288,15 +348,28 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+             ? "*ABS*"
+             : shndx === 0xfff2
+               ? "*COM*"
+-              : shndx > 0 && shndx < 0xff00
+-                ? (secs[shndx]?.name ?? null)
+-                : null,
++              : place
++                ? place.name
++                : shndx > 0 && shndx < 0xff00
++                  ? (secs[shndx]?.name ?? null)
++                  : null,
+         source: tab.type === 2 ? "symtab" : "dynsym",
+-        version: v?.[0] ?? null,
+-        versionHidden: v?.[1] ?? false,
++        version: v?.name ?? null,
++        // a defined symbol with another file's version is its copy here (a copy relocation)
++        versionHidden: v ? v.hidden || (defined && !v.own) : false,
+         library: null,
+-      });
++      };
++      symbols.push(sym);
++      if (!places) continue;
++      places.symbols.push(place);
++      if (sym.kind !== "function" || !(place || shndx === 0xfff1)) continue;
++      if (place && Number(value) + size > place.size) outside++;
++      const entry = { addr: value, size, name: sym.name, source: sym.source, section: sym.section };
++      const entries = inPlace.get(place);
++      if (entries) entries.push(entry);
++      else inPlace.set(place, [entry]);
+     }
++    if (tab.type === 2 && count > 1 && i === count) everyStart = true;
+     if (noVersion) unread.push(`${noVersion} symbol versions of ${table} could not be read`);
+     if (noName) unread.push(`${noName} names of ${table} lie outside its string table or the file`);
+   }
+@@ -305,35 +378,90 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+   for (const x of secs)
+     if (x.type === 8 && x.size > 0 && [".symtab", ".dynsym", ".eh_frame"].includes(x.name))
+       unread.push(`${x.name} has no bytes in this file`);
+-  if (!s.notes.length && !secs.some((x) => x.type === 2 || x.name === ".symtab"))
+-    notes.push("no .symtab (stripped): only dynamic symbols and unwind ranges");
+-  const procs: Parameters<typeof mergeProcedures>[0] = symbols
++  const stripped = !s.notes.length && !secs.some((x) => x.type === 2 || x.name === ".symtab");
++  if (stripped)
++    notes.push(
++      places
++        ? "no .symtab (stripped): nothing else in an object file names its functions"
++        : "no .symtab (stripped): only dynamic symbols and unwind ranges",
++    );
++  const eh = secs.find((x) => x.name === ".eh_frame" && x.type !== 8);
++  if (places) {
++    notes.push("this is an object file: an address is an offset in the symbol's section");
++    if (secs.some((x) => x.name === ".eh_frame" && x.type !== 8 && x.size > 0))
++      unread.push(
++        "this is an object file: its unwind table (.eh_frame) needs the linker's relocations and was not read",
++      );
++    if (noSection)
++      unread.push(
++        `${noSection} symbols are in a section whose number could not be found; the functions among them are not listed as procedures`,
++      );
++    if (outside) unread.push(`${outside} functions have a range that runs past the end of their section`);
++    const cut = pastEnd(s.sections, b.length);
++    if (cut) unread.push(`${cut} sections run past the end of the file; what they hold could not be read`);
++    // a start is one procedure in each section that has it; the sections in their order
++    const procedures: Procedure[] = [];
++    for (const [place, entries] of [...inPlace].sort(([x], [y]) => (x?.index ?? 0) - (y?.index ?? 0)))
++      for (const p of mergeProcedures(
++        entries,
++        () => place && { name: place.name, end: BigInt(place.size) },
++        everyStart,
++      )) {
++        procedures.push(p);
++        places.procedures.push(place);
++      }
++    return {
++      arch: s.arch,
++      symbols,
++      procedures,
++      unread: capNotes([...unread, ...r.names.notes()]),
++      notes,
++      places,
++    };
++  }
++  const procs: Entry[] = symbols
+     .filter((x) => x.kind === "function" && x.defined && x.addr !== null && x.addr !== "0x0")
+     .map((x) => ({ addr: BigInt(x.addr!), size: x.size, name: x.name, source: x.source, section: x.section }));
+-  const eh = secs.find((x) => x.name === ".eh_frame" && x.type !== 8);
+   if (eh) {
+     try {
+-      const { fdes, bad } = ehFrame(r, eh, is64);
++      const { fdes, bad, lost } = ehFrame(r, eh, is64);
+       for (const f of fdes) procs.push({ addr: f.start, size: f.size, name: null, source: "eh_frame" });
++      if (fdes.length && !bad && !lost) everyStart = true;
+       if (bad) unread.push(`${bad} entries of .eh_frame give a range outside the address space and were not read`);
++      if (lost)
++        unread.push(
++          `${lost} entries of .eh_frame are cut short, or name no CIE that could be read (it says how their addresses are written), and were not read`,
++        );
+     } catch (e) {
+       unread.push(`.eh_frame could not be read to its end: ${(e as Error).message}`);
+     }
+   }
++  const procedures = mergeProcedures(procs, sectionFinder(s), everyStart);
++  const unsized = procedures.filter((p) => p.size === null).length;
++  if (unsized && !everyStart)
++    notes.push(
++      `the file records no size for ${unsized} functions, and nothing read whole in it lists every function start, so their sizes are not known`,
++    );
+   return {
+     arch: s.arch,
+     symbols,
+-    procedures: mergeProcedures(procs, sectionFinder(s)),
++    procedures,
+     unread: capNotes([...unread, ...r.names.notes()]),
+     notes,
+   };
+ }
+ 
+-/** Each FDE's [start, size) in .eh_frame (the pointer encodings its CIE names), and how many give a
+- * range that no address space of the file's width holds. */
+-function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; size: number }[]; bad: number } {
++/** Each FDE's [start, size) in .eh_frame, in the pointer encoding its CIE names. Not listed but
++ * counted: `bad`, whose range no address space of the file's width holds, and `lost`, whose CIE was
++ * not read or which end before their range does. */
++function ehFrame(
++  r: R,
++  sec: ElfSec,
++  is64: boolean,
++): { fdes: { start: bigint; size: number }[]; bad: number; lost: number } {
+   const limit = 1n << (is64 ? 64n : 32n);
+   let bad = 0;
++  let lost = 0;
+   const out: { start: bigint; size: number }[] = [];
+   const cieEnc = new Map<number, number>();
+   const end = sec.offset + sec.size;
+@@ -378,6 +506,34 @@ function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; siz
+     if ((enc & 0x70) === 0x10) v += sec.addr + BigInt(p - sec.offset);
+     return { v, n };
+   };
++  /** The encoding of the addresses in a CIE's entries, or null when this reader cannot tell it. */
++  const encodingOf = (body: number, next: number): number | null => {
++    // version, augmentation string, code and data alignment, return register, augmentation data
++    const version = r.u8(body + 4);
++    if (version !== 1 && version !== 3) return null;
++    let p = body + 5;
++    let aug = "";
++    while (p < next && r.u8(p) !== 0 && aug.length < 8) aug += String.fromCharCode(r.u8(p++));
++    if (p >= next || r.u8(p++) !== 0) return null;
++    if (!aug.startsWith("z")) return aug === "" || aug === "eh" ? 0x00 : null;
++    p += uleb(r.b, p, next).n; // code alignment
++    p += uleb(r.b, p, next).n; // data alignment (sleb; length is what matters)
++    p += version === 1 ? 1 : uleb(r.b, p, next).n; // return address register
++    p += uleb(r.b, p, next).n; // length of the augmentation data
++    for (const c of aug.slice(1)) {
++      if (c === "S" || c === "B") continue; // no data
++      if (p >= next) return null;
++      const enc = r.u8(p++);
++      if (c === "R") {
++        // absolute or relative to the field: other bases, and pointers to pointers, are not known here
++        const known = (enc & 0xe0) === 0 && [0x00, 0x02, 0x03, 0x04, 0x0a, 0x0b, 0x0c].includes(enc & 0x0f);
++        return known ? enc : null;
++      }
++      if (c === "P") p += ptr(p, enc & 0x0f).n;
++      else if (c !== "L") return null;
++    }
++    return 0x00;
++  };
+   while (o + 4 <= end) {
+     let len = r.u32(o);
+     if (len === 0) break; // terminator
+@@ -389,41 +545,26 @@ function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; siz
+     const body = o + hdr;
+     const next = body + len;
+     if (next > end) throw new Error("an entry runs past the section");
+-    const id = r.u32(body);
+-    if (id === 0) {
+-      // CIE: version, augmentation string, code/data alignment, return register, augmentation data
+-      let p = body + 5;
+-      const aug = r.cstr(p, next);
+-      p += aug.length + 1;
+-      p += uleb(r.b, p).n; // code alignment
+-      p += uleb(r.b, p).n; // data alignment (sleb; length is what matters)
+-      p += r.u8(body + 4) === 1 ? 1 : uleb(r.b, p).n; // return address register
+-      let enc = 0x00;
+-      if (aug.startsWith("z")) {
+-        p += uleb(r.b, p).n;
+-        for (const c of aug.slice(1)) {
+-          if (c === "R") enc = r.u8(p++);
+-          else if (c === "P") {
+-            const penc = r.u8(p++);
+-            p += ptr(p, penc & 0x0f).n;
+-          } else if (c === "L") p++;
+-          else if (c === "S" || c === "B") {
+-            // no data
+-          } else break;
+-        }
++    if (len < 4) lost++;
++    else if (r.u32(body) === 0) {
++      let enc: number | null = null;
++      try {
++        enc = encodingOf(body, next);
++      } catch {
++        // cut short, or a pointer of a kind this reader does not know: its entries are counted
+       }
+-      cieEnc.set(o, enc);
++      if (enc !== null) cieEnc.set(o, enc);
+     } else {
+-      const cie = body - id;
+-      const enc = cieEnc.get(cie) ?? 0x00;
+-      const start = ptr(body + 4, enc);
+-      const range = ptr(body + 4 + start.n, enc & 0x0f);
+-      if (start.v < 0n || range.v < 0n || start.v + range.v > limit) bad++;
++      const enc = cieEnc.get(body - r.u32(body));
++      const start = enc === undefined ? null : ptr(body + 4, enc);
++      const range = enc === undefined || start === null ? null : ptr(body + 4 + start.n, enc & 0x0f);
++      if (start === null || range === null || body + 4 + start.n + range.n > next) lost++;
++      else if (start.v < 0n || range.v < 0n || start.v + range.v > limit) bad++;
+       else out.push({ start: start.v, size: Number(range.v) });
+     }
+     o = next;
+   }
+-  return { fdes: out, bad };
++  return { fdes: out, bad, lost };
+ }
+ 
+ // -------------------------------------------------------------------------------------------- PE
+@@ -432,6 +573,10 @@ function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; siz
+ const TABLE_CAP = 1_000_000;
+ /** Most DLLs read from each import directory. */
+ const DLL_CAP = 4096;
++/** Most levels, from a part to the part it continues, that are followed to a function. */
++const CHAIN_CAP = 32;
++/** Most parts given for one function. */
++const PART_CAP = 1000;
+ 
+ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+   const r = new R(b, true);
+@@ -457,7 +602,7 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+   const off = rvaToOffset(s);
+   const sectionAt = rangeFinder(secs.map((x) => ({ ...x, start: x.rva, end: x.rva + x.size })));
+   const symbols: Sym[] = [];
+-  const procs: Parameters<typeof mergeProcedures>[0] = [];
++  const procs: Entry[] = [];
+   /** A name at an RVA, "" when the RVA maps to no bytes in the file (counted, then reported). */
+   let noName = 0;
+   const nameAt = (rva: number, skip = 0): string => {
+@@ -589,8 +734,11 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+   const linkage = capNotes([...unread, ...r.names.notes()]);
+   // .pdata (x64: 12-byte RUNTIME_FUNCTION entries)
+   const pd = dir(3);
++  const notes: string[] = [];
+   if (pd.size && machine !== 0x8664)
+-    unread.push(`.pdata for machine ${hex(machine)} is not read yet; only exports give procedures`);
++    unread.push(
++      `.pdata for machine ${hex(machine)} is not read yet; only exports give procedures, and their sizes are not known`,
++    );
+   else if (pd.size) {
+     const po = start(pd, "x64 .pdata directory", 0);
+     // start() is non-null only when a section holds file bytes at pd.rva, so sec exists
+@@ -603,6 +751,16 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+         unread.push(
+           `the x64 .pdata directory (${listed} entries) runs past its section's bytes in the file; ${n} entries read, the rest could not be`,
+         );
++      const functionOf = unwindChains(r, off, 2 * n);
++      const functions = new Map<number, { entry: Entry; end: number }>();
++      const parts = new Map<number, { begin: number; end: number }[]>();
++      let stray = 0;
++      let odd = 0;
++      const list = (begin: number, end: number) => {
++        const entry: Entry = { addr: base + BigInt(begin), size: end - begin, name: null, source: "pdata" };
++        procs.push(entry);
++        if (!functions.has(begin)) functions.set(begin, { entry, end });
++      };
+       for (let i = 0; i < n; i++) {
+         const p = po + i * 12;
+         if (!r.ok(p, 12)) {
+@@ -612,22 +770,117 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+         const begin = r.u32(p);
+         const end = r.u32(p + 4);
+         if (begin === 0 && end === 0) continue;
+-        procs.push({ addr: base + BigInt(begin), size: end > begin ? end - begin : null, name: null, source: "pdata" });
++        const sec = sectionAt(begin);
++        if (!sec || end <= begin || end > sec.end) {
++          stray++;
++          continue;
++        }
++        const of = functionOf(r.u32(p + 8));
++        if (of) {
++          const same = parts.get(of.begin);
++          if (same) same.push({ begin, end });
++          else parts.set(of.begin, [{ begin, end }]);
++          continue;
++        }
++        if (of === undefined) odd++;
++        list(begin, end);
++      }
++      let manyParts = 0;
++      for (const [begin, ranges] of parts) {
++        const f = functions.get(begin);
++        if (!f) {
++          // the chain leads to a function the table does not list
++          odd += ranges.length;
++          for (const x of ranges) list(x.begin, x.end);
++          continue;
++        }
++        ranges.sort((x, y) => x.begin - y.begin);
++        const apart: { addr: string; size: number }[] = [];
++        let more = false;
++        for (const x of ranges)
++          if (x.begin === f.end) f.end = x.end;
++          else if (apart.length < PART_CAP) apart.push({ addr: hex(base + BigInt(x.begin)), size: x.end - x.begin });
++          else more = true;
++        f.entry.size = f.end - begin;
++        if (apart.length) f.entry.parts = apart;
++        if (more) manyParts++;
+       }
++      if (stray)
++        unread.push(`${stray} entries of .pdata give no range inside a section of the image and were not read`);
++      if (odd)
++        unread.push(
++          `${odd} entries of .pdata may be parts of other functions: their unwind data could not be read, or leads to no listed function`,
++        );
++      if (manyParts)
++        unread.push(`${manyParts} functions have more than ${PART_CAP} parts; the first ${PART_CAP} are given`);
+     }
+   }
++  // .pdata need not list a function that calls no other, so the next start listed is not always the
++  // next function
++  const procedures = mergeProcedures(procs, sectionFinder(s), false);
++  if (!pd.size) {
++    if (secs.some((x) => x.code)) notes.push(noStarts(".pdata", "an export"));
++  } else if (machine === 0x8664) {
++    const exported = procedures.filter((p) => p.sources.join() === "export").length;
++    if (exported)
++      notes.push(
++        `${exported} functions are known only by an export (.pdata need not list a function that calls no other), so their sizes are not known`,
++      );
++  }
+   const coff = r.u32(pe + 16);
+   if (r.u32(pe + 12) && coff) unread.push(`the COFF symbol table (${coff} entries) is not read yet`);
+   return {
+     arch: s.arch,
+     symbols,
+-    procedures: mergeProcedures(procs, sectionFinder(s)),
++    procedures,
+     unread: capNotes([...unread, ...r.names.notes()]),
+     linkage,
+-    notes: [],
++    notes,
+   };
+ }
+ 
++/** An x64 RUNTIME_FUNCTION: a range of code, and where its unwind data is. */
++interface Unwind {
++  begin: number;
++  end: number;
++  data: number;
++}
++
++/** For the unwind data address of an entry: null when the entry is a function of its own, the entry
++ * of the function it is a part of, or undefined when that cannot be told. Follows at most `room`
++ * different addresses in all. */
++function unwindChains(r: R, off: (rva: number) => number | null, room: number) {
++  /** What the unwind data at an address says it continues: null for nothing. */
++  const continued = (data: number): Unwind | null | undefined => {
++    let at = data - 1; // the lowest bit set: the address of another entry, which has the unwind data
++    if ((data & 1) === 0) {
++      const o = off(data);
++      if (o === null || !r.ok(o, 4)) return undefined;
++      const version = r.u8(o) & 7;
++      if (version !== 1 && version !== 2) return undefined;
++      const chained = (r.u8(o) >> 3) & 4;
++      if (!chained) return null;
++      // the other entry follows the unwind codes, whose count is rounded up to even
++      at = data + 4 + 2 * ((r.u8(o + 2) + 1) & ~1);
++    }
++    const o = off(at);
++    if (o === null || off(at + 11) !== o + 11 || !r.ok(o, 12)) return undefined;
++    return { begin: r.u32(o), end: r.u32(o + 4), data: r.u32(o + 8) };
++  };
++  const known = new Map<number, Unwind | null | undefined>();
++  const functionOf = (data: number, depth = 0): Unwind | null | undefined => {
++    if (known.has(data)) return known.get(data);
++    if (depth > CHAIN_CAP || known.size >= room) return undefined;
++    known.set(data, undefined); // what a chain that returns here finds
++    const next = continued(data);
++    const last = next && functionOf(next.data, depth + 1);
++    const found = next && (last === undefined ? undefined : (last ?? next));
++    known.set(data, found);
++    return found;
++  };
++  return (data: number) => functionOf(data);
++}
++
+ // ---------------------------------------------------------------------------------------- Mach-O
+ 
+ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlice {
+@@ -697,9 +950,11 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
+   // section but sits at the start of __TEXT, before it
+   const textSecs = { ...s, sections: s.sections.filter((x) => (x.flags & 0x800004) !== 0) };
+   const inText = sectionFinder(textSecs);
+-  const procs: Parameters<typeof mergeProcedures>[0] = symbols
++  const procs: Entry[] = symbols
+     .filter((x) => x.kind === "function" && x.defined && inText(BigInt(x.addr!)) !== null)
+     .map((x) => ({ addr: BigInt(x.addr!), size: null, name: x.name, source: "nlist" }));
++  /** How many starts the table gave, when it was read to its end. */
++  let listed: number | null = 0;
+   if (starts && starts.size > 0) {
+     // ULEB deltas from the start of __TEXT
+     const text = s.segments.find((g) => g.name === "__TEXT");
+@@ -713,15 +968,19 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
+         if (d.v === 0) break;
+         a += BigInt(d.v);
+         procs.push({ addr: a, size: null, name: null, source: "function-starts" });
++        listed++;
+       }
+     } catch (e) {
+       unread.push(`LC_FUNCTION_STARTS: ${(e as Error).message}`);
++      listed = null;
+     }
+   }
++  if (listed === 0 && textSecs.sections.length)
++    notes.push(noStarts("LC_FUNCTION_STARTS is absent or empty", "a symbol"));
+   return {
+     arch: s.arch,
+     symbols,
+-    procedures: mergeProcedures(procs, inText),
++    procedures: mergeProcedures(procs, inText, !!listed),
+     unread: capNotes([...unread, ...r.names.notes()]),
+     notes,
+   };
+@@ -739,8 +998,10 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+     if (p + l.n + l.v > end) throw new Error("a name runs past its table");
+     return { s: text.slice(p + l.n, l.v), n: l.n + l.v };
+   };
+-  let importedFuncs = 0;
+-  const exportNames = new Map<number, string>();
++  /** The imported functions, whose indices come before those of the functions defined here. */
++  const imported: Sym[] = [];
++  /** Every name each function is exported by, in file order. */
++  const exportNames = new Map<number, string[]>();
+   const names = new Map<number, string>();
+   const bodies: { offset: number; size: number }[] = [];
+   for (const sec of s.sections) {
+@@ -762,7 +1023,6 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+           const kind = b[p++]!;
+           if (kind === 0) {
+             p += uleb(b, p).n;
+-            importedFuncs++;
+           } else if (kind === 1) {
+             p++;
+             const f = b[p++]!;
+@@ -777,7 +1037,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+             p++;
+             p += uleb(b, p).n;
+           } else throw new Error(`import kind ${kind}`);
+-          symbols.push({
++          const sym: Sym = {
+             name: field.s,
+             addr: null,
+             size: null,
+@@ -789,7 +1049,9 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+             version: null,
+             versionHidden: false,
+             library: mod.s,
+-          });
++          };
++          symbols.push(sym);
++          if (kind === 0) imported.push(sym);
+         }
+       } else if (sec.type === 7) {
+         const count = uleb(b, p);
+@@ -801,8 +1063,11 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+           const kind = b[p++]!;
+           const idx = uleb(b, p);
+           p += idx.n;
+-          if (kind === 0) exportNames.set(idx.v, n.s);
+-          else
++          if (kind === 0) {
++            const same = exportNames.get(idx.v);
++            if (same) same.push(n.s);
++            else exportNames.set(idx.v, [n.s]);
++          } else
+             symbols.push({
+               name: n.s,
+               addr: null,
+@@ -857,25 +1122,42 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+     }
+   }
+   const procedures: Procedure[] = [];
+-  bodies.forEach((body, i) => {
+-    const idx = importedFuncs + i;
+-    const nm = names.get(idx) ?? exportNames.get(idx) ?? null;
+-    if (nm !== null)
++  /** Lists a function's names, the name section's first, and returns the first of them. A module's
++   * export names are distinct, so only the name section's can come twice. */
++  const nameAll = (exported: string[], own: string | undefined, from: Pick<Sym, "addr" | "size" | "library">) => {
++    const { addr, size, library } = from;
++    const add = (name: string, source: string) =>
+       symbols.push({
+-        name: nm,
+-        addr: hex(body.offset),
+-        size: body.size,
++        name,
++        addr,
++        size,
+         kind: "function",
+-        bind: exportNames.has(idx) ? "global" : "local",
+-        defined: true,
+-        section: "CODE",
+-        source: names.has(idx) ? "wasm-name" : "export",
++        bind: exported.length ? "global" : "local",
++        defined: addr !== null,
++        section: addr === null ? null : "CODE",
++        source,
+         version: null,
+         versionHidden: false,
+-        library: null,
++        library,
+       });
+-    procedures.push({ addr: hex(body.offset), size: body.size, name: nm, sources: ["wasm-code"], section: "CODE" });
++    if (own !== undefined && addr !== null) add(own, "wasm-name");
++    for (const name of exported) if (name !== own) add(name, "export");
++    return own ?? exported[0] ?? null;
++  };
++  bodies.forEach((body, i) => {
++    const idx = imported.length + i;
++    const at = { addr: hex(body.offset), size: body.size };
++    const name = nameAll(exportNames.get(idx) ?? [], names.get(idx), { ...at, library: null });
++    procedures.push({ ...at, name, sources: ["wasm-code"], section: "CODE" });
+   });
++  // an exported function without a body here is an imported one, which is listed by its import's name
++  let bodiless = 0;
++  for (const [idx, exported] of exportNames) {
++    const from = imported[idx];
++    if (from) nameAll(exported, from.name, from);
++    else if (idx >= imported.length + bodies.length) bodiless += exported.length;
++  }
++  if (bodiless) unread.push(`${bodiless} exports name functions that the file does not have`);
+   const notes = [
+     "wasm addresses are file offsets of each function's entry in the code section (its size field, as LLVM places them); data symbols have no address",
+   ];
+diff --git a/packages/core/src/probes/builtin/elf.ts b/packages/core/src/probes/builtin/elf.ts
+index 8566355..5179fc5 100644
+--- a/packages/core/src/probes/builtin/elf.ts
++++ b/packages/core/src/probes/builtin/elf.ts
+@@ -3,7 +3,7 @@
+ 
+ import type { Json } from "../../evidence/jcs.ts";
+ import { type Finding, findingKey } from "../../evidence/record.ts";
+-import { type AssayProbe, bytesAt, cstr, fail, NATIVE_NAME_CAP, u16, u32, u64, u64parts, utf8 } from "../util.ts";
++import { type AssayProbe, bytesAt, fail, NATIVE_NAME_CAP, u16, u32, u64, u64parts, utf8 } from "../util.ts";
+ 
+ const MACHINES: Record<number, string> = {
+   2: "sparc",
+@@ -23,13 +23,19 @@ const MACHINES: Record<number, string> = {
+   258: "loongarch",
+ };
+ const TYPES: Record<number, string> = { 0: "none", 1: "rel", 2: "exec", 3: "dyn", 4: "core" };
+-const SECTION_MARKERS: Record<string, string> = {
+-  ".go.buildinfo": "go-buildinfo",
+-  ".note.go.buildid": "go",
+-  ".gopclntab": "go",
+-  ".dep-v0": "rust-cargo-auditable",
+-  ".rustc": "rust",
+-};
++/** A Map: the file chooses the name looked up, and an object also has "constructor" and the like. */
++const SECTION_MARKERS = new Map([
++  [".go.buildinfo", "go-buildinfo"],
++  [".note.go.buildid", "go"],
++  [".gopclntab", "go"],
++  [".dep-v0", "rust-cargo-auditable"],
++  [".rustc", "rust"],
++]);
++/** DT_AUXILIARY, DT_FILTER, DT_AUDIT and DT_DEPAUDIT: each names a library, as DT_NEEDED does. */
++const OTHER_LIBRARIES = new Set([0x7ffffffd, 0x7fffffff, 0x6ffffefc, 0x6ffffefb]);
++
++/** SHT_STRTAB. A header can name any section as its string table; only one of this type is read as one. */
++const STRTAB = 3;
+ 
+ /** Bytes of a binary read into memory for the native parsers. */
+ export const NATIVE_CAP = 512 * 1024 * 1024;
+@@ -42,6 +48,8 @@ const SECTION_NAMES = 128;
+ const SEGMENTS = 1024;
+ const DYNAMIC_ENTRIES = 8192;
+ const DYNAMIC_SYMBOLS = 1_000_000;
++const OUTSIDE = "they lie outside the string table or the file, or past what is read from one file";
++const NO_END = `they have no end within ${NAME_BYTES} bytes or in the string table`;
+ 
+ /** What a parser may still take from one file. Its records can point many times at the same bytes,
+  * so names and table entries are charged each time they are read, against the file's size plus
+@@ -55,7 +63,8 @@ export class NativeBudget {
+   }
+ 
+   /** The NUL-terminated name at `o`, of at most `max` bytes; null, and nothing is decoded, once the
+-   * budget is spent. `cut` is true when the name is longer than the part given. */
++   * budget is spent. `cut` is true when the part given does not end at the name's NUL: the name is
++   * longer, or `end` or the file ends first. */
+   name(b: Uint8Array, o: number, end = b.length, max = NAME_BYTES): { text: string; cut: boolean } | null {
+     const limit = Math.min(end, b.length);
+     if (!Number.isSafeInteger(o) || o < 0 || o >= limit) fail("string offset out of range", { offset: o });
+@@ -63,12 +72,31 @@ export class NativeBudget {
+     const stop = Math.min(limit, o + Math.min(max, this.names));
+     let e = o;
+     while (e < stop && b[e] !== 0) e++;
+-    const cut = e < limit && b[e] !== 0;
++    const cut = e === limit || b[e] !== 0;
+     this.names -= e - o;
+     return { text: utf8(b.subarray(o, e)), cut };
+   }
+ }
+ 
++/** The lists a native file gives: the libraries it loads, and what it exports and imports. */
++export type NativeList = "links" | "exports" | "imports";
++
++/** What a parser could not read: a note for each reason, and the lists those leave short. */
++export class Unread {
++  readonly notes: string[] = [];
++  readonly lists = new Set<NativeList>();
++
++  add(note: string, ...lists: NativeList[]): void {
++    this.notes.push(note);
++    for (const l of lists) this.lists.add(l);
++  }
++
++  /** The result's field: absent when every list is whole. */
++  incomplete(): { incomplete?: NativeList[] } {
++    return this.lists.size ? { incomplete: [...this.lists].sort() } : {};
++  }
++}
++
+ export interface ElfInfo {
+   bits: 32 | 64;
+   endian: "little" | "big";
+@@ -81,10 +109,14 @@ export interface ElfInfo {
+   rpath: string | null;
+   runpath: string | null;
+   exports: { count: number; first: string[] };
++  /** first is a preview, of 64 names in elf.info; count is all of them. */
+   imports: { count: number; first: string[] };
+   sections: string[];
+   markers: string[];
++  /** What could not be read. */
+   notes: string[];
++  /** The lists that hold less than the file has; absent when each is whole. */
++  incomplete?: NativeList[];
+ }
+ 
+ interface Sec {
+@@ -113,7 +145,7 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+   const is64 = cls === 2;
+   const le = data === 1;
+   const word = (o: number) => (is64 ? u64(b, o, le) : u32(b, o, le));
+-  const notes: string[] = [];
++  const unread = new Unread();
+   const budget = new NativeBudget(b.length);
+   const type = u16(b, 16, le);
+   const machine = u16(b, 18, le);
+@@ -129,12 +161,16 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+   // program headers
+   const loads: { vaddr: number; offset: number; filesz: number }[] = [];
+   let interp: string | null = null;
+-  let interpCut = false;
++  let interps = 0;
+   let dyn: { offset: number; size: number } | null = null;
++  let dynamics = 0;
+   if (phoff > 0 && phnum > 0) {
+     if (phentsize < (is64 ? 56 : 32)) fail("ELF: program header entry too small");
+     if (phnum > SEGMENTS)
+-      notes.push(`library names may be missing: ${phnum} program headers, of which the first ${SEGMENTS} were read`);
++      unread.add(
++        `library names may be missing: ${phnum} program headers, of which the first ${SEGMENTS} were read`,
++        "links",
++      );
+     for (let i = 0; i < Math.min(phnum, SEGMENTS); i++) {
+       const o = phoff + i * phentsize;
+       const ptype = u32(b, o, le);
+@@ -142,21 +178,32 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+       const vaddr = word(o + (is64 ? 16 : 8));
+       const filesz = word(o + (is64 ? 32 : 16));
+       if (ptype === 1) loads.push({ vaddr, offset, filesz });
+-      else if (ptype === 3 && offset < b.length) {
+-        interp = cstr(b, offset, Math.min(filesz || NAME_BYTES, NAME_BYTES));
+-        interpCut = (filesz || b.length) > NAME_BYTES && b.subarray(offset, offset + NAME_BYTES).indexOf(0) < 0;
+-      } else if (ptype === 2) dyn = { offset, size: filesz };
++      else if (ptype === 3 && interps++ === 0) {
++        const name = filesz > 0 && offset < b.length ? budget.name(b, offset, offset + filesz) : null;
++        if (!name) unread.add("the interpreter's name could not be read: the file does not hold it");
++        else if (name.cut) unread.add(`the interpreter's name is cut: it has no end in its first ${NAME_BYTES} bytes`);
++        interp = name?.text ?? null;
++      } else if (ptype === 2) {
++        dynamics++;
++        dyn = { offset, size: filesz };
++      }
+     }
+   }
+-
+-  if (interpCut) notes.push(`the interpreter's name is cut to ${NAME_BYTES} bytes`);
++  // the kernel starts the first interpreter; the loader reads the last dynamic segment
++  if (interps > 1) unread.add(`${interps} interpreter segments, of which only the first was read`);
++  if (dynamics > 1)
++    unread.add(`library names may be missing: ${dynamics} dynamic segments, of which only the last was read`, "links");
+ 
+   // section headers
+   const secs: Sec[] = [];
+   if (shoff > 0 && shnum > 0 && shoff < b.length) {
+     if (shentsize < (is64 ? 64 : 40)) fail("ELF: section header entry too small");
+     if (shnum > SECTIONS)
+-      notes.push(`symbols may be missing: ${shnum} section headers, of which the first ${SECTIONS} were read`);
++      unread.add(
++        `symbols may be missing: ${shnum} section headers, of which the first ${SECTIONS} were read`,
++        "exports",
++        "imports",
++      );
+     const raw: RawSec[] = [];
+     for (let i = 0; i < Math.min(shnum, SECTIONS); i++) {
+       const o = shoff + i * shentsize;
+@@ -171,13 +218,15 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+       });
+     }
+     const strSec = raw[shstrndx];
+-    for (const r of raw) {
+-      let name = "";
+-      if (strSec && strSec.type !== 8 && strSec.offset + r.nameOff < b.length && r.nameOff < strSec.size)
+-        name = cstr(b, strSec.offset + r.nameOff, 256, strSec.offset + strSec.size);
+-      secs.push({ name, type: r.type, addr: r.addr, offset: r.offset, size: r.size, link: r.link, entsize: r.entsize });
++    let badNames = 0;
++    for (const { nameOff, ...r } of raw) {
++      const held = strSec?.type === STRTAB && nameOff < strSec.size && strSec.offset + nameOff < b.length;
++      const name = held ? budget.name(b, strSec.offset + nameOff, strSec.offset + strSec.size) : null;
++      if (nameOff !== 0 && (!name || name.cut)) badNames++;
++      secs.push({ name: name?.text ?? "", ...r });
+     }
+-  } else notes.push("no section headers: symbols are not listed");
++    if (badNames) unread.add(`${badNames} section names could not be read, or are cut to ${NAME_BYTES} bytes`);
++  } else unread.add("no section headers: symbols are not listed", "exports", "imports");
+ 
+   const vaToOff = (va: number): number => {
+     for (const l of loads) if (va >= l.vaddr && va < l.vaddr + l.filesz) return l.offset + (va - l.vaddr);
+@@ -193,48 +242,75 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+   let soname: string | null = null;
+   let rpath: string | null = null;
+   let runpath: string | null = null;
++  // the whole dynamic section was read; the addresses it gives (DT_SYMTAB, DT_STRTAB)
++  let dynWhole = true;
++  let symtabVa: number | null = null;
++  let strtabVa: number | null = null;
+   if (dyn) {
+     const esz = is64 ? 16 : 8;
+     const tags: { tag: number; val: number }[] = [];
+-    let strtab = -1;
+     let strsz = 0;
++    let others = 0;
+     const count = Math.floor(dyn.size / esz);
+-    for (let i = 0; i < count; i++) {
+-      if (i >= DYNAMIC_ENTRIES) {
+-        notes.push(
+-          `library names may be missing: ${count} dynamic section entries, of which the first ${DYNAMIC_ENTRIES} were read`,
+-        );
+-        break;
+-      }
++    let i = 0;
++    for (; i < Math.min(count, DYNAMIC_ENTRIES); i++) {
+       const o = dyn.offset + i * esz;
+       const t = is64 ? u64parts(b, o, le) : { hi: 0, lo: u32(b, o, le) };
+       const v = is64 ? u64parts(b, o + 8, le) : { hi: 0, lo: u32(b, o + 4, le) };
+       if (t.hi === 0 && t.lo === 0) break;
+       const val = v.hi > 0x1fffff ? -1 : v.hi * 0x100000000 + v.lo;
+-      if (t.hi !== 0) continue;
+-      if (t.lo === 5) strtab = val;
++      if (t.hi !== 0) continue; // no such tag: the ones that name something have 32 bits
++      if (t.lo === 5) strtabVa = val;
+       else if (t.lo === 10) strsz = val;
++      else if (t.lo === 6) symtabVa = val;
++      else if (OTHER_LIBRARIES.has(t.lo)) others++;
+       tags.push({ tag: t.lo, val });
+     }
+-    let strOff = strtab >= 0 ? vaToOff(strtab) : -1;
+-    if (strOff < 0 && dynSec && secs[dynSec.link]) strOff = secs[dynSec.link]!.offset;
+-    if (strOff < 0) notes.push("dynamic string table not mapped: library names unavailable");
+-    let cutNames = 0;
+-    const str = (v: number): string | null => {
+-      if (strOff < 0 || v < 0 || strOff + v >= b.length) return null;
+-      const s = budget.name(b, strOff + v, strsz > 0 ? strOff + strsz : b.length);
+-      if (!s || s.cut) cutNames++;
++    if (i === DYNAMIC_ENTRIES && i < count)
++      unread.add(
++        `library names may be missing: ${count} dynamic section entries, of which the first ${DYNAMIC_ENTRIES} were read`,
++        "links",
++      );
++    else if (i === count)
++      unread.add(
++        count
++          ? `library names may be missing: the dynamic section has no end mark after its ${count} entries`
++          : "library names unavailable: the dynamic section has no bytes in this file",
++        "links",
++      );
++    dynWhole = i < Math.min(count, DYNAMIC_ENTRIES);
++    let strOff = strtabVa === null ? -1 : vaToOff(strtabVa);
++    const linked = dynSec && secs[dynSec.link];
++    if (strOff < 0 && linked?.type === STRTAB) strOff = linked.offset;
++    if (strOff < 0) unread.add("dynamic string table not mapped: library names unavailable", "links");
++    const strEnd = strsz > 0 ? Math.min(strOff + strsz, b.length) : b.length;
++    const libraries = { cut: 0, lost: 0 };
++    const own = { cut: 0, lost: 0 };
++    const str = (v: number, bad: typeof own): string | null => {
++      if (strOff < 0) return null;
++      const s = v >= 0 && strOff + v < strEnd ? budget.name(b, strOff + v, strEnd) : null;
++      if (!s) bad.lost++;
++      else if (s.cut) bad.cut++;
+       return s?.text ?? null;
+     };
+     for (const t of tags) {
+       if (t.tag === 1) {
+-        const s = str(t.val);
++        const s = str(t.val, libraries);
+         if (s !== null) needed.push(s);
+-      } else if (t.tag === 14) soname = str(t.val);
+-      else if (t.tag === 15) rpath = str(t.val);
+-      else if (t.tag === 29) runpath = str(t.val);
++      } else if (t.tag === 14) soname = str(t.val, own);
++      else if (t.tag === 15) rpath = str(t.val, own);
++      else if (t.tag === 29) runpath = str(t.val, own);
+     }
+-    if (cutNames) notes.push(`${cutNames} library names or paths are cut to ${NAME_BYTES} bytes or missing`);
++    if (libraries.lost)
++      unread.add(`${libraries.lost} library names could not be read and are not listed: ${OUTSIDE}`, "links");
++    if (libraries.cut) unread.add(`${libraries.cut} library names are cut: ${NO_END}`, "links");
++    if (own.lost) unread.add(`${own.lost} of the SONAME, RPATH and RUNPATH entries could not be read: ${OUTSIDE}`);
++    if (own.cut) unread.add(`${own.cut} of the SONAME, RPATH and RUNPATH entries are cut: ${NO_END}`);
++    if (others)
++      unread.add(
++        `${others} libraries named by DT_AUXILIARY, DT_FILTER, DT_AUDIT or DT_DEPAUDIT are not listed`,
++        "links",
++      );
+   }
+ 
+   // dynamic symbols
+@@ -242,18 +318,47 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+   const imports: string[] = [];
+   let nExp = 0;
+   let nImp = 0;
+-  const dynsym = secs.find((s) => s.type === 11);
+-  const strs = dynsym && secs[dynsym.link];
++  // even an empty table has one entry, so a header of no bytes describes none
++  const dynsyms = secs.filter((s) => s.type === 11 && s.size > 0);
++  const dynsym = dynsyms[0];
++  const linked = dynsym && secs[dynsym.link];
++  const strs = linked?.type === STRTAB ? linked : undefined;
++  if (dynsyms.length > 1)
++    unread.add(`${dynsyms.length} dynamic symbol tables, of which only the first was read`, "exports", "imports");
+   // objcopy --only-keep-debug keeps the section's header, as a section without bytes
+   if (!dynsym && secs.some((s) => s.type === 8 && s.name === ".dynsym"))
+-    notes.push(".dynsym has no bytes in this file: dynamic symbols (exports and imports) are unavailable");
++    unread.add(
++      ".dynsym has no bytes in this file: dynamic symbols (exports and imports) are unavailable",
++      "exports",
++      "imports",
++    );
++  else if (!dynsym && secs.length && (symtabVa !== null || !dynWhole))
++    unread.add(
++      "no section header describes the dynamic symbol table: dynamic symbols (exports and imports) are unavailable",
++      "exports",
++      "imports",
++    );
+   if (dynsym && !strs)
+-    notes.push("the dynamic symbol table names no string table: dynamic symbols (exports and imports) are unavailable");
++    unread.add(
++      "the dynamic symbol table names no string table: dynamic symbols (exports and imports) are unavailable",
++      "exports",
++      "imports",
++    );
++  // the loader goes by the dynamic section, not by section headers
++  const elsewhere = (va: number | null, s: Sec) => va !== null && vaToOff(va) !== s.offset;
++  if (dynsym && strs && (elsewhere(symtabVa, dynsym) || elsewhere(strtabVa, strs)))
++    unread.add(
++      "the dynamic section places the dynamic symbols or their names elsewhere than the section headers, which were read",
++      "exports",
++      "imports",
++    );
+   if (dynsym && strs) {
+     const esz = is64 ? 24 : 16;
+     const listed = Math.floor(dynsym.size / esz);
+     const count = Math.min(listed, DYNAMIC_SYMBOLS);
+-    if (listed > count) notes.push(`${listed} dynamic symbols, of which the first ${count} were read`);
++    if (listed > count)
++      unread.add(`${listed} dynamic symbols, of which the first ${count} were read`, "exports", "imports");
++    const strEnd = Math.min(strs.size, b.length - strs.offset);
+     let cutNames = 0;
+     let noName = 0;
+     for (let i = 1; i < count; i++) {
+@@ -263,25 +368,37 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+       const shndx = u16(b, o + (is64 ? 6 : 14), le);
+       if (info === undefined) fail("ELF: symbol past end");
+       const bind = info >> 4;
+-      if (nameOff === 0) continue;
+-      if (nameOff >= strs.size) {
++      if (nameOff === 0) continue; // a symbol without a name cannot be looked up
++      // the loader finds only global, weak and unique symbols; any undefined one is an import
++      if (shndx !== 0 && bind !== 1 && bind !== 2 && bind !== 10) continue;
++      if (nameOff >= strEnd) {
+         noName++;
+         continue;
+       }
+-      if (strs.offset + nameOff >= b.length) fail("ELF: symbol name past end");
+       const kept = shndx === 0 ? imports : exports;
+       if (shndx === 0) nImp++;
+-      else if (bind === 1 || bind === 2 || bind === 10) nExp++;
+-      else continue;
++      else nExp++;
+       if (kept.length >= (shndx === 0 ? firstN : exportCap)) continue;
+       const name = budget.name(b, strs.offset + nameOff, strs.offset + strs.size);
+       if (!name || name.cut) cutNames++;
+       if (name) kept.push(name.text);
+     }
+-    if (noName) notes.push(`${noName} dynamic symbols have a name outside the string table and are not listed`);
+-    if (cutNames) notes.push(`the names of ${cutNames} dynamic symbols are cut to ${NAME_BYTES} bytes or missing`);
++    if (noName)
++      unread.add(
++        `${noName} dynamic symbols have a name outside the string table and are not listed`,
++        "exports",
++        "imports",
++      );
++    if (cutNames)
++      unread.add(
++        `the names of ${cutNames} dynamic symbols are cut to ${NAME_BYTES} bytes or missing`,
++        "exports",
++        "imports",
++      );
++    if (nExp > exportCap)
++      unread.add(`${nExp} exported symbols, of which only the first ${exportCap} are listed`, "exports");
+   }
+-  const markers = [...new Set(secs.map((s) => SECTION_MARKERS[s.name]).filter((m): m is string => !!m))].sort();
++  const markers = [...new Set(secs.flatMap((s) => SECTION_MARKERS.get(s.name) ?? []))].sort();
+   const typeName = type === 3 && interp ? "pie" : (TYPES[type] ?? `0x${type.toString(16)}`);
+   return {
+     bits: is64 ? 64 : 32,
+@@ -298,10 +415,16 @@ export function parseElf(b: Uint8Array, firstN = 64): ElfInfo {
+     imports: { count: nImp, first: imports },
+     sections: secs.slice(0, SECTION_NAMES).map((s) => s.name),
+     markers,
+-    notes,
++    notes: unread.notes,
++    ...unread.incomplete(),
+   };
+ }
+ 
++/** The limitation of a file larger than a probe reads. */
++export function pastCap(size: number, cap = NATIVE_CAP): string[] {
++  return size > cap ? [`only the first ${cap} of the file's ${size} bytes were read`] : [];
++}
++
+ export function libFindings(libs: string[]): Finding[] {
+   return [...new Set(libs)]
+     .sort()
+@@ -328,7 +451,7 @@ export const elfInfo: AssayProbe = {
+         "libraries loaded with dlopen at run time are not in the dynamic section",
+         ...info.notes,
+         ...(info.sections.length === SECTION_NAMES ? [`at most ${SECTION_NAMES} section names are listed`] : []),
+-        ...(ctx.subject.size > NATIVE_CAP ? [`only the first ${NATIVE_CAP} bytes were read`] : []),
++        ...pastCap(ctx.subject.size),
+       ],
+     };
+   },
+diff --git a/packages/core/src/probes/builtin/macho.ts b/packages/core/src/probes/builtin/macho.ts
+index e26ffe1..97f0847 100644
+--- a/packages/core/src/probes/builtin/macho.ts
++++ b/packages/core/src/probes/builtin/macho.ts
+@@ -5,7 +5,7 @@
+ import { isCoreError } from "../../errors.ts";
+ import type { Json } from "../../evidence/jcs.ts";
+ import { type AssayProbe, cstr, fail, NATIVE_NAME_CAP, toHex, u8, u32, u64, utf8 } from "../util.ts";
+-import { libFindings, NAME_BYTES, NATIVE_CAP, NativeBudget } from "./elf.ts";
++import { libFindings, NAME_BYTES, NATIVE_CAP, NativeBudget, type NativeList, pastCap, Unread } from "./elf.ts";
+ 
+ const CPU: Record<number, string> = {
+   7: "x86",
+@@ -63,13 +63,16 @@ export interface MachOSlice {
+   minOs: string | null;
+   markers: string[];
+   /** From the exports trie (LC_DYLD_EXPORTS_TRIE or LC_DYLD_INFO); names without the leading "_"
+-   * kept as in the binary. complete is false when the trie was cut short by a cap or bad data. */
++   * kept as in the binary. count is how many were found, also past the names given. complete is
++   * false when a limit or bad data cut the list; notes says which. */
+   exports: { count: number; names: string[]; complete: boolean };
+   /** Undefined external symbols in LC_SYMTAB: what the binary takes from its dylibs. */
+   imports: { count: number; names: string[]; complete: boolean };
+   error?: string;
+-  /** What a limit cut from this slice; absent when nothing was. */
++  /** What of this slice could not be read; absent when all was. */
+   notes?: string[];
++  /** The lists that hold less than the slice has; absent when each is whole. */
++  incomplete?: NativeList[];
+ }
+ 
+ /** Most export or import names kept per slice. */
+@@ -91,42 +94,52 @@ function uleb(b: Uint8Array, o: number, end: number): { v: number; next: number
+ 
+ /** Walk the exports trie: each node has terminal info, then edges (label, child offset). The names
+  * share their prefixes, so together they can be far larger than the trie: they are charged to the
+- * budget, and the walk stops, with complete false, when it is spent. */
++ * budget, and the walk stops when it is spent. Whatever leaves the list short is in `unread`, but
++ * for the budget, which parseThin reports. */
+ export function readExportsTrie(
+   b: Uint8Array,
+   start: number,
+   size: number,
+   cap = MACHO_NAME_CAP,
+   budget = new NativeBudget(b.length),
++  unread = new Unread(),
+ ): MachOSlice["exports"] {
+   const end = start + size;
+   if (size === 0) return { count: 0, names: [], complete: true };
+-  if (end > b.length) return { count: 0, names: [], complete: false };
++  if (end > b.length) {
++    unread.add("the exports trie runs past the end of the file and was not read", "exports");
++    return { count: 0, names: [], complete: false };
++  }
+   const names: string[] = [];
+-  const seen = new Set<number>();
++  const seen = new Uint8Array(size); // by offset: 1 for a node already read
+   const stack: { off: number; prefix: string }[] = [{ off: 0, prefix: "" }];
+-  let complete = true;
++  let count = 0;
++  let bad = 0;
+   while (stack.length) {
+     const { off, prefix } = stack.pop()!;
+     if (budget.names <= 0 || budget.entries <= 0) {
+-      complete = false;
++      unread.lists.add("exports");
+       break;
+     }
+-    if (seen.has(off) || off >= size || prefix.length > NAME_BYTES) {
+-      complete = false;
++    if (off >= size || seen[off] || prefix.length > NAME_BYTES) {
++      bad++;
+       continue;
+     }
+-    seen.add(off);
++    seen[off] = 1;
+     let p = start + off;
+     const term = uleb(b, p, end);
+     p = term.next;
+     if (term.v > 0) {
+       budget.names -= prefix.length;
+-      if (names.length < cap && budget.names >= 0) names.push(prefix);
+-      else complete = false;
++      count++;
++      if (budget.names < 0) unread.lists.add("exports");
++      else if (names.length < cap) names.push(prefix);
+       p += term.v;
+     }
+-    if (p >= end) continue;
++    if (p >= end) {
++      bad++; // a node ends with its number of edges, even when it has none
++      continue;
++    }
+     const children = u8(b, p++);
+     for (let i = 0; i < children; i++) {
+       let q = p;
+@@ -135,59 +148,80 @@ export function readExportsTrie(
+       while (q < stop && b[q] !== 0) q++;
+       budget.entries -= q - p + 1;
+       if (q >= stop) {
+-        complete = false;
++        bad++;
+         break;
+       }
+-      const label = utf8(b.subarray(p, q));
++      // past the cap the names are only counted
++      const label = names.length < cap ? utf8(b.subarray(p, q)) : "";
+       const child = uleb(b, q + 1, end);
+       p = child.next;
+       stack.push({ off: child.v, prefix: prefix + label });
+     }
+   }
++  if (bad) unread.add(`exports may be missing: ${bad} nodes of the exports trie could not be read`, "exports");
++  if (names.length === cap && count > cap)
++    unread.add(`${count} exports, of which the first ${cap} are listed`, "exports");
+   names.sort();
+-  return { count: names.length, names, complete };
++  return { count, names, complete: !unread.lists.has("exports") };
+ }
+ 
+-/** Undefined external symbols from LC_SYMTAB (nlist entries with N_UNDF and N_EXT, not stabs). */
++/** Undefined external symbols from LC_SYMTAB: nlist entries of type N_UNDF or N_PBUD (undefined, in
++ * a prebound file) with N_EXT, not stabs. `defined` counts the external symbols the file defines. */
+ function readUndefinedSymbols(
+   b: Uint8Array,
+   cmd: number,
+   le: boolean,
+   is64: boolean,
+   budget: NativeBudget,
+-): MachOSlice["imports"] {
++  unread: Unread,
++): MachOSlice["imports"] & { defined: number } {
+   const symoff = u32(b, cmd + 8, le);
+   const nsyms = u32(b, cmd + 12, le);
+   const stroff = u32(b, cmd + 16, le);
+   const strsize = u32(b, cmd + 20, le);
+   const step = is64 ? 16 : 12;
+-  if (symoff + nsyms * step > b.length || stroff + strsize > b.length) return { count: 0, names: [], complete: false };
++  if (symoff + nsyms * step > b.length || stroff + strsize > b.length) {
++    unread.add("the symbol table runs past the end of the file: imports could not be read", "imports");
++    return { count: 0, names: [], complete: false, defined: 0 };
++  }
+   const names: string[] = [];
+-  let complete = true;
++  let count = 0;
++  let defined = 0;
++  let noName = 0;
++  let cut = 0;
+   for (let i = 0; i < nsyms; i++) {
+     budget.entries -= step;
+-    if (budget.entries < 0) {
+-      complete = false;
+-      break;
+-    }
++    if (budget.entries < 0) break; // parseThin reports it
+     const e = symoff + i * step;
+     const type = u8(b, e + 4);
+-    if (type & 0xe0 || (type & 0x0e) !== 0 || !(type & 0x01)) continue;
++    if (type & 0xe0 || !(type & 0x01)) continue;
++    const kind = type & 0x0e;
++    if (kind !== 0 && kind !== 0x0c) {
++      if (!(type & 0x10)) defined++; // but for N_PEXT, which other files do not see
++      continue;
++    }
+     const strx = u32(b, e, le);
+     if (strx >= strsize) {
+-      complete = false;
++      noName++;
+       continue;
+     }
+-    const name = names.length < MACHO_NAME_CAP ? budget.name(b, stroff + strx, stroff + strsize) : null;
+-    if (!name) {
+-      complete = false;
+-      break;
+-    }
+-    if (name.cut) complete = false;
++    count++;
++    if (names.length >= MACHO_NAME_CAP) continue;
++    const name = budget.name(b, stroff + strx, stroff + strsize);
++    if (!name) break;
++    if (name.cut) cut++;
+     names.push(name.text);
+   }
++  if (noName) unread.add(`${noName} imports have a name outside the string table and are not listed`, "imports");
++  if (cut)
++    unread.add(
++      `the names of ${cut} imports are cut: no end within ${NAME_BYTES} bytes or in the string table`,
++      "imports",
++    );
++  if (names.length === MACHO_NAME_CAP && count > MACHO_NAME_CAP)
++    unread.add(`${count} imports, of which the first ${MACHO_NAME_CAP} are listed`, "imports");
+   names.sort();
+-  return { count: names.length, names, complete };
++  return { count, names, complete: !unread.lists.has("imports"), defined };
+ }
+ 
+ export interface MachOInfo {
+@@ -233,14 +267,28 @@ export function parseThin(b: Uint8Array, budget = new NativeBudget(b.length)): M
+     imports: { count: 0, names: [], complete: true },
+   };
+   const markers = new Set<string>();
++  const unread = new Unread();
+   let cutNames = 0;
++  let noSection = 0;
++  let trie: { at: number; size: number } | null = null;
++  let tries = 0;
++  let symtab = -1;
++  let symtabs = 0;
++  let binds = false; // imports are also in the bind opcodes or the chained fixups, which are not read
+   let o = hdr;
+-  // every command takes at least 8 of sizeofcmds, so the file bounds this loop
++  // every command takes at least 8 of sizeofcmds, so the file bounds this loop; slices that share
++  // their commands are bounded by the budget
+   for (let i = 0; i < ncmds; i++) {
+     if (o + 8 > end) fail("Mach-O: load command past sizeofcmds");
+     const cmd = u32(b, o, le);
+     const size = u32(b, o + 4, le);
+     if (size < 8 || o + size > end) fail("Mach-O: bad load command size", { cmd, size });
++    budget.entries -= size;
++    if (budget.entries < 0) {
++      unread.add(`library names may be missing: ${ncmds} load commands, of which the first ${i} were read`, "links");
++      unread.lists.add("exports").add("imports");
++      break;
++    }
+     const str = (rel: number) => {
+       const s = budget.name(b, o + u32(b, o + rel, le), o + size);
+       if (!s || s.cut) cutNames++;
+@@ -254,12 +302,17 @@ export function parseThin(b: Uint8Array, budget = new NativeBudget(b.length)): M
+     else if (cmd === 0x1d) out.codeSignature = true;
+     else if (cmd === 0x21 || cmd === 0x2c) out.encrypted = u32(b, o + 16, le) !== 0;
+     else if (cmd === 0x1b) out.uuid = toHex(b.subarray(o + 8, o + 24));
+-    else if (cmd === 0x80000033)
+-      out.exports = readExportsTrie(b, u32(b, o + 8, le), u32(b, o + 12, le), MACHO_NAME_CAP, budget);
+-    else if ((cmd === 0x22 || cmd === 0x80000022) && u32(b, o + 44, le) > 0)
+-      out.exports = readExportsTrie(b, u32(b, o + 40, le), u32(b, o + 44, le), MACHO_NAME_CAP, budget);
+-    else if (cmd === 0x2) out.imports = readUndefinedSymbols(b, o, le, is64, budget);
+-    else if (cmd === 0x32) {
++    else if (cmd === 0x80000033 || cmd === 0x22 || cmd === 0x80000022) {
++      const at = o + (cmd === 0x80000033 ? 8 : 40);
++      const t = { at: u32(b, at, le), size: u32(b, at + 4, le) };
++      if (t.size > 0) tries++;
++      if (t.size > 0 || !trie) trie = t;
++      if (cmd !== 0x80000033 && u32(b, o + 20, le) + u32(b, o + 36, le) > 0) binds = true;
++    } else if (cmd === 0x80000034) binds = true;
++    else if (cmd === 0x2) {
++      symtab = o;
++      symtabs++;
++    } else if (cmd === 0x32) {
+       out.platform = PLATFORMS[u32(b, o + 8, le)] ?? `${u32(b, o + 8, le)}`;
+       out.minOs = ver(u32(b, o + 12, le));
+     } else if (cmd === 0x24 || cmd === 0x25) {
+@@ -271,7 +324,10 @@ export function parseThin(b: Uint8Array, budget = new NativeBudget(b.length)): M
+       const step = cmd === 0x19 ? 80 : 68;
+       for (let s = 0; s < nsects; s++) {
+         const so = first + s * step;
+-        if (so + 16 > o + size) break;
++        if (so + 16 > o + size) {
++          noSection += nsects - s;
++          break;
++        }
+         const name = cstr(b, so, 16, so + 16);
+         if (name === "__go_buildinfo") markers.add("go-buildinfo");
+         if (name.startsWith("__swift5_")) markers.add("swift");
+@@ -281,12 +337,28 @@ export function parseThin(b: Uint8Array, budget = new NativeBudget(b.length)): M
+     o += size;
+   }
+   out.markers = [...markers].sort();
+-  const notes: string[] = [];
+-  if (cutNames) notes.push(`${cutNames} library names or paths are cut to ${NAME_BYTES} bytes or missing`);
++  if (cutNames) unread.add(`${cutNames} library names or paths are cut to ${NAME_BYTES} bytes or missing`, "links");
++  if (noSection) unread.add(`${noSection} sections could not be read: they lie outside their load command`);
++  if (tries > 1) unread.add(`${tries} exports tries, of which only the last was read`, "exports");
++  if (symtabs > 1) unread.add(`${symtabs} symbol tables, of which only the last was read`, "imports");
++  if (trie) out.exports = readExportsTrie(b, trie.at, trie.size, MACHO_NAME_CAP, budget, unread);
++  if (symtab >= 0) {
++    const { defined, ...imports } = readUndefinedSymbols(b, symtab, le, is64, budget, unread);
++    out.imports = imports;
++    // object files, and files older than the trie
++    if (!trie && defined)
++      unread.add(`${defined} external symbols are defined, but without an exports trie are not listed`, "exports");
++  } else if (binds) unread.add("no symbol table (LC_SYMTAB): what the slice imports is not listed", "imports");
+   if (budget.names <= 0 || budget.entries <= 0)
+-    notes.push("export and import names stop here: with the ones before, they are larger than the file plus 16 MiB");
+-  if (notes.length) out.notes = notes;
+-  return out;
++    unread.add(
++      "export and import names stop here: with the ones before, they are larger than the file plus 16 MiB",
++      "exports",
++      "imports",
++    );
++  out.exports.complete = !unread.lists.has("exports");
++  out.imports.complete = !unread.lists.has("imports");
++  if (unread.notes.length) out.notes = unread.notes;
++  return { ...out, ...unread.incomplete() };
+ }
+ 
+ export function parseMachO(b: Uint8Array): MachOInfo {
+@@ -358,6 +430,7 @@ export const machoInfo: AssayProbe = {
+         "dlopen at run time is not in the load commands",
+         ...broken.map((s) => `slice ${s.cpu}: ${s.error}`),
+         ...info.slices.flatMap((s) => (s.notes ?? []).map((n) => `slice ${s.cpu}: ${n}`)),
++        ...pastCap(ctx.subject.size),
+       ],
+     };
+   },
+diff --git a/packages/core/src/probes/builtin/pe.ts b/packages/core/src/probes/builtin/pe.ts
+index 5f74c3e..0943767 100644
+--- a/packages/core/src/probes/builtin/pe.ts
++++ b/packages/core/src/probes/builtin/pe.ts
+@@ -3,7 +3,7 @@
+ 
+ import type { Json } from "../../evidence/jcs.ts";
+ import { type AssayProbe, asciiAt, fail, NATIVE_NAME_CAP, u16, u32, u64parts } from "../util.ts";
+-import { libFindings, NAME_BYTES, NATIVE_CAP, NativeBudget } from "./elf.ts";
++import { libFindings, NAME_BYTES, NATIVE_CAP, NativeBudget, type NativeList, pastCap, Unread } from "./elf.ts";
+ 
+ /** Section headers read: the Windows loader's limit, by Microsoft's PE specification. */
+ const SECTIONS = 96;
+@@ -45,9 +45,21 @@ export interface PeInfo {
+   entryRva: number;
+   sections: string[];
+   imports: { dll: string; functions: string[]; delay?: boolean }[];
++  /** A function exported without a name is given, and counted, as #ordinal. */
+   exports: { dll: string | null; count: number; names: string[] };
+   markers: string[];
++  /** What could not be read. */
+   notes: string[];
++  /** The lists that hold less than the file has; absent when each is whole. */
++  incomplete?: NativeList[];
++}
++
++/** A descriptor of an import directory: its DLL's name and function table, as the file has them
++ * (0: none), and what turns such a value into an RVA. */
++interface ReadDll {
++  name: number;
++  table: number;
++  toRva: (v: number) => number;
+ }
+ 
+ export function parsePe(b: Uint8Array): PeInfo {
+@@ -71,7 +83,9 @@ export function parsePe(b: Uint8Array): PeInfo {
+   const ddBase = opt + (plus ? 112 : 96);
+   const dirs: { rva: number; size: number }[] = [];
+   for (let i = 0; i < nrva; i++) {
+-    if (ddBase + i * 8 + 8 > opt + optSize) break;
++    // the count alone says how many there are, as in LLVM's reader: also past the optional header's
++    // declared size, where the section table can overlap them
++    if (ddBase + i * 8 + 8 > b.length) break;
+     dirs.push({ rva: u32(b, ddBase + i * 8), size: u32(b, ddBase + i * 8 + 4) });
+   }
+   const secs: { name: string; va: number; vsize: number; raw: number; rawSize: number }[] = [];
+@@ -90,11 +104,23 @@ export function parsePe(b: Uint8Array): PeInfo {
+       raw: u32(b, o + 20),
+     });
+   }
+-  const notes: string[] = [];
++  const unread = new Unread();
++  if (dirs.length < nrva)
++    unread.add(
++      `the file ends inside its data directories: ${nrva}, of which the first ${dirs.length} were read`,
++      // directory 13, the delay-load imports, is the last one that gives names
++      ...(dirs.length > 13 ? [] : (["links", "exports", "imports"] as const)),
++    );
+   if (nsec > SECTIONS)
+-    notes.push(`exports and imports may be missing: ${nsec} sections, of which the first ${SECTIONS} were read`);
++    unread.add(
++      `exports and imports may be missing: ${nsec} sections, of which the first ${SECTIONS} were read`,
++      "links",
++      "exports",
++      "imports",
++    );
++  /** The file offset of an RVA, or -1. RVA 0 is the file's own header: tables use it for "none". */
+   const rva = (r: number): number => {
+-    if (r < 0) return -1;
++    if (r <= 0) return -1;
+     for (const s of secs) {
+       const span = Math.max(s.vsize, s.rawSize);
+       if (r >= s.va && r < s.va + span) {
+@@ -117,12 +143,24 @@ export function parsePe(b: Uint8Array): PeInfo {
+     return o >= 0 ? nameAt(o, max) : null;
+   };
+ 
++  /** How many of `n` table entries of `size` bytes at a file offset are in the file. */
++  const held = (at: number, size: number, n: number) => ({
++    at,
++    count: at < 0 ? 0 : Math.min(n, Math.floor((b.length - at) / size)),
++  });
++
+   let functions = 0;
+   let functionsCut = false;
+-  const thunks = (start: number): string[] => {
++  let noTable = 0;
++  let noName = 0;
++  /** The functions in the table at an RVA. */
++  const thunks = (start: number, toRva: ReadDll["toRva"]): string[] => {
+     const fns: string[] = [];
+     let o = rva(start);
+-    if (o < 0) return fns;
++    if (o < 0) {
++      noTable++;
++      return fns;
++    }
+     for (; ; functions++) {
+       const t = plus ? u64parts(b, o) : { hi: 0, lo: u32(b, o) };
+       if (t.hi === 0 && t.lo === 0) break;
+@@ -133,8 +171,10 @@ export function parsePe(b: Uint8Array): PeInfo {
+       const ordinal = plus ? (t.hi & 0x80000000) !== 0 : (t.lo & 0x80000000) !== 0;
+       if (ordinal) fns.push(`#${t.lo & 0xffff}`);
+       else {
+-        const n = rva((t.lo & 0x7fffffff) + 2);
+-        fns.push(n >= 0 ? nameAt(n) : "?");
++        const hint = toRva(t.lo & 0x7fffffff); // two bytes, then the name
++        const n = hint > 0 ? rva(hint + 2) : -1;
++        if (n >= 0) fns.push(nameAt(n));
++        else noName++;
+       }
+       o += plus ? 8 : 4;
+     }
+@@ -142,49 +182,49 @@ export function parsePe(b: Uint8Array): PeInfo {
+   };
+ 
+   const imports: PeInfo["imports"] = [];
+-  const imp = dirs[1];
+-  if (imp && imp.rva !== 0) {
+-    let o = rva(imp.rva);
+-    if (o < 0) notes.push("import directory not mapped");
++  /** An import directory's descriptors, up to its zero one; `read` gives a descriptor's DLL. */
++  const descriptors = (dir: number, what: string, size: number, read: (o: number) => ReadDll | null) => {
++    const d = dirs[dir];
++    if (!d || d.rva === 0) return;
++    let o = rva(d.rva);
++    if (o < 0) unread.add(`${what} not mapped`, "links", "imports");
+     let unnamed = 0;
+-    for (let i = 0; o >= 0; i++, o += 20) {
+-      const oft = u32(b, o);
+-      const name = u32(b, o + 12);
+-      const ft = u32(b, o + 16);
+-      if (oft === 0 && name === 0 && ft === 0) break;
++    for (let i = 0; o >= 0; i++, o += size) {
++      const x = read(o);
++      if (!x) break;
+       if (i >= DLLS) {
+-        notes.push(`import directory: more than ${DLLS} DLLs; the first ${DLLS} were read`);
++        unread.add(`${what}: more than ${DLLS} DLLs; the first ${DLLS} were read`, "links", "imports");
+         break;
+       }
+-      const dll = str(name, DLL_NAME_BYTES);
+-      if (dll === null) {
+-        unnamed++;
+-        continue;
+-      }
+-      imports.push({ dll, functions: thunks(oft || ft) });
+-    }
+-    if (unnamed) notes.push(`import directory: ${unnamed} descriptors have an unmapped name`);
+-  }
+-  const delay = dirs[13];
+-  if (delay && delay.rva !== 0) {
+-    let o = rva(delay.rva);
+-    const base = imageBase.hi === 0 ? imageBase.lo : 0;
+-    for (let i = 0; o >= 0; i++, o += 32) {
+-      const attrs = u32(b, o);
+-      const name = u32(b, o + 4);
+-      const intRva = u32(b, o + 16);
+-      if (attrs === 0 && name === 0 && intRva === 0) break;
+-      if (i >= DLLS) {
+-        notes.push(`import directory for delay loading: more than ${DLLS} DLLs; the first ${DLLS} were read`);
+-        break;
++      const dll = str(x.toRva(x.name), DLL_NAME_BYTES);
++      if (dll === null) unnamed++;
++      else {
++        const functions = x.table ? thunks(x.toRva(x.table), x.toRva) : [];
++        imports.push({ dll, functions, ...(dir === 13 ? { delay: true } : {}) });
+       }
+-      const fix = (v: number) => (attrs & 1 ? v : v - base);
+-      const dll = str(fix(name), DLL_NAME_BYTES);
+-      if (dll !== null) imports.push({ dll, functions: intRva ? thunks(fix(intRva)) : [], delay: true });
+     }
+-  }
+-  if (functionsCut) notes.push(`import function cap reached: the first ${NATIVE_NAME_CAP} were read`);
+-  if (cutNames) notes.push(`import names: ${cutNames} are cut (${CUT}) or missing`);
++    if (unnamed) unread.add(`${what}: ${unnamed} descriptors have an unmapped name`, "links", "imports");
++  };
++  descriptors(1, "import directory", 20, (o) => {
++    const oft = u32(b, o);
++    const name = u32(b, o + 12);
++    const ft = u32(b, o + 16);
++    return oft || name || ft ? { name, table: oft || ft, toRva: (v) => v } : null;
++  });
++  descriptors(13, "import directory for delay loading", 32, (o) => {
++    const attrs = u32(b, o);
++    const name = u32(b, o + 4);
++    const table = u32(b, o + 16);
++    // without attribute bit 0, of an older linker, the descriptor and the table it names hold
++    // addresses, not RVAs
++    const base = attrs & 1 || imageBase.hi !== 0 ? 0 : imageBase.lo;
++    return attrs || name || table ? { name, table, toRva: (v) => v - base } : null;
++  });
++  if (functionsCut)
++    unread.add(`import function cap reached: the first ${NATIVE_NAME_CAP} were read`, "links", "imports");
++  if (noTable) unread.add(`import tables: the functions of ${noTable} DLLs could not be read`, "links", "imports");
++  if (noName) unread.add(`import names: ${noName} could not be read and are not listed`, "links", "imports");
++  if (cutNames) unread.add(`import names: ${cutNames} are cut (${CUT}) or missing`, "links", "imports");
+   cutNames = 0;
+ 
+   const exportsOut: PeInfo["exports"] = { dll: null, count: 0, names: [] };
+@@ -192,17 +232,42 @@ export function parsePe(b: Uint8Array): PeInfo {
+   if (exp && exp.rva !== 0) {
+     const o = rva(exp.rva);
+     if (o >= 0) {
+-      exportsOut.dll = str(u32(b, o + 12), DLL_NAME_BYTES);
++      const own = u32(b, o + 12);
++      exportsOut.dll = str(own, DLL_NAME_BYTES);
++      if (own !== 0 && exportsOut.dll === null) unread.add("the DLL's own name is not mapped");
++      const first = u32(b, o + 16);
++      const nFunctions = u32(b, o + 20);
+       const nNames = u32(b, o + 24);
+-      const namesRva = u32(b, o + 32);
+-      exportsOut.count = nNames;
+-      const no = rva(namesRva);
++      const names = exportsOut.names;
++      const no = rva(u32(b, o + 32));
++      let lost = no < 0 ? nNames : 0;
+       for (let i = 0; no >= 0 && i < Math.min(nNames, NATIVE_NAME_CAP); i++) {
+         const s = str(u32(b, no + i * 4));
+-        if (s !== null) exportsOut.names.push(s);
++        if (s !== null) names.push(s);
++        else lost++;
++      }
++      // a function that no name's index leads to is exported by its ordinal alone; indices and
++      // ordinals have 16 bits, so nothing can import a function past those
++      const table = held(rva(u32(b, o + 28)), 4, nFunctions);
++      const indices = held(rva(u32(b, o + 36)), 2, nNames);
++      let unnamed = 0;
++      if (indices.count === nNames) {
++        const named = new Uint8Array(0x10000);
++        for (let i = 0; i < nNames; i++) named[u16(b, indices.at + i * 2)] = 1;
++        for (let i = 0; i < Math.min(table.count, named.length); i++) {
++          if (named[i] || u32(b, table.at + i * 4) === 0) continue; // 0: an ordinal nothing uses
++          unnamed++;
++          if (names.length < NATIVE_NAME_CAP) names.push(`#${first + i}`);
++        }
+       }
+-      if (cutNames) notes.push(`export names: ${cutNames} are cut (${CUT}) or missing`);
+-    } else notes.push("export directory not mapped");
++      exportsOut.count = nNames + unnamed;
++      if (lost) unread.add(`export names: ${lost} could not be read and are not listed`, "exports");
++      if (table.count < nFunctions || indices.count < nNames)
++        unread.add("export tables: not all in the file: functions exported without a name may be missing", "exports");
++      if (exportsOut.count - lost > names.length)
++        unread.add(`export names: ${exportsOut.count}, of which the first ${names.length} are listed`, "exports");
++      if (cutNames) unread.add(`export names: ${cutNames} are cut (${CUT}) or missing`, "exports");
++    } else unread.add("export directory not mapped", "exports");
+   }
+   const markers: string[] = [];
+   if (dirs[14] && dirs[14].rva !== 0) markers.push("dotnet-clr");
+@@ -219,7 +284,8 @@ export function parsePe(b: Uint8Array): PeInfo {
+     imports,
+     exports: exportsOut,
+     markers,
+-    notes,
++    notes: unread.notes,
++    ...unread.incomplete(),
+   };
+ }
+ 
+@@ -243,6 +309,7 @@ export const peInfo: AssayProbe = {
+         "LoadLibrary/GetProcAddress at run time is not in the import table",
+         "the timestamp field is often a build hash in reproducible builds",
+         ...info.notes,
++        ...pastCap(ctx.subject.size),
+       ],
+     };
+   },
+diff --git a/packages/core/src/probes/builtin/wasm.ts b/packages/core/src/probes/builtin/wasm.ts
+index 581e9c4..e64a504 100644
+--- a/packages/core/src/probes/builtin/wasm.ts
++++ b/packages/core/src/probes/builtin/wasm.ts
+@@ -3,6 +3,7 @@
+ import type { Json } from "../../evidence/jcs.ts";
+ import { type Finding, findingKey } from "../../evidence/record.ts";
+ import { type AssayProbe, bytesAt, fail, u32, utf8 } from "../util.ts";
++import { pastCap } from "./elf.ts";
+ 
+ const SECTION_NAMES = [
+   "custom",
+@@ -21,6 +22,10 @@ const SECTION_NAMES = [
+   "tag",
+ ];
+ const KINDS = ["func", "table", "memory", "global", "tag"];
++/** Bytes of a module read into memory. */
++const WASM_CAP = 256 * 1024 * 1024;
++/** Most sections, and most custom section names, given in the result. */
++const LISTED = 256;
+ 
+ export interface WasmInfo {
+   version: number;
+@@ -28,9 +33,14 @@ export interface WasmInfo {
+   imports: { module: string; name: string; kind: string }[];
+   exports: { name: string; kind: string }[];
+   customSections: string[];
++  /** Imports or exports were cut. */
+   truncated: boolean;
++  /** For each list that was cut, how many the module declares; absent when none was. */
++  declared?: Partial<Record<WasmList, number>>;
+ }
+ 
++type WasmList = "sections" | "customSections" | "imports" | "exports";
++
+ class Cur {
+   b: Uint8Array;
+   p: number;
+@@ -79,6 +89,7 @@ export function parseWasm(b: Uint8Array, cap = 10_000): WasmInfo {
+   if (version !== 1) fail("wasm: only core modules (version 1) are parsed; components are not", { version });
+   const out: WasmInfo = { version, sections: [], imports: [], exports: [], customSections: [], truncated: false };
+   const top = new Cur(b, 8, b.length);
++  const all = { sections: 0, customSections: 0, imports: 0, exports: 0 };
+   let guard = 0;
+   while (top.p < b.length) {
+     if (guard++ > 100_000) fail("wasm: too many sections");
+@@ -87,12 +98,15 @@ export function parseWasm(b: Uint8Array, cap = 10_000): WasmInfo {
+     const start = top.p;
+     const end = start + size;
+     if (end > b.length) fail("wasm: section past end of file", { id });
+-    if (out.sections.length < 256) out.sections.push({ id, name: SECTION_NAMES[id] ?? `unknown-${id}`, size });
++    all.sections++;
++    if (out.sections.length < LISTED) out.sections.push({ id, name: SECTION_NAMES[id] ?? `unknown-${id}`, size });
+     const c = new Cur(b, start, end);
+     if (id === 0) {
+-      if (out.customSections.length < 256) out.customSections.push(c.name());
++      all.customSections++;
++      if (out.customSections.length < LISTED) out.customSections.push(c.name());
+     } else if (id === 2) {
+       const n = c.leb();
++      all.imports += n;
+       for (let i = 0; i < n; i++) {
+         if (out.imports.length >= cap) {
+           out.truncated = true;
+@@ -117,6 +131,7 @@ export function parseWasm(b: Uint8Array, cap = 10_000): WasmInfo {
+       }
+     } else if (id === 7) {
+       const n = c.leb();
++      all.exports += n;
+       for (let i = 0; i < n; i++) {
+         if (out.exports.length >= cap) {
+           out.truncated = true;
+@@ -130,12 +145,28 @@ export function parseWasm(b: Uint8Array, cap = 10_000): WasmInfo {
+     }
+     top.p = end;
+   }
++  for (const list of Object.keys(all) as WasmList[])
++    if (out[list].length < all[list]) out.declared = { ...out.declared, [list]: all[list] };
+   return out;
+ }
+ 
++const LIST_NAMES: Record<WasmList, string> = {
++  sections: "sections",
++  customSections: "custom sections",
++  imports: "imports",
++  exports: "exports",
++};
++
++/** A limitation for each list that was cut. */
++export function wasmCuts(w: WasmInfo): string[] {
++  return (Object.keys(w.declared ?? {}) as WasmList[]).map(
++    (list) => `${w.declared![list]} ${LIST_NAMES[list]}, of which the first ${w[list].length} are listed`,
++  );
++}
++
+ export const wasmInfo: AssayProbe = {
+   id: "wasm.info",
+-  version: "1",
++  version: "2", // 2: every list that is cut is a limitation, with how many the module declares
+   predicate: "wasm.info",
+   summary: "WebAssembly sections, imports (module/name/kind) and exports",
+   appliesTo: (i) => i.format === "wasm",
+@@ -144,7 +175,7 @@ export const wasmInfo: AssayProbe = {
+   confidence: "observed",
+   sweep: ["each"],
+   async run(ctx) {
+-    const b = await ctx.read(undefined, 256 * 1024 * 1024);
++    const b = await ctx.read(undefined, WASM_CAP);
+     const info = parseWasm(b);
+     const findings: Finding[] = [...new Set(info.imports.map((i) => i.module))]
+       .sort()
+@@ -152,7 +183,7 @@ export const wasmInfo: AssayProbe = {
+     return {
+       result: info as unknown as Json,
+       findings,
+-      limitations: info.truncated ? ["import/export lists were capped"] : [],
++      limitations: [...wasmCuts(info), ...pastCap(ctx.subject.size, WASM_CAP)],
+     };
+   },
+ };
+diff --git a/packages/core/src/verifier/verifier.ts b/packages/core/src/verifier/verifier.ts
+index 22eef6b..df5f41d 100644
+--- a/packages/core/src/verifier/verifier.ts
++++ b/packages/core/src/verifier/verifier.ts
+@@ -9,6 +9,7 @@ import type { ClaimRecord } from "../evidence/record.ts";
+ import { type AgentClaim, caseClaims, type StoredClaim, setVerdict, type Verdict } from "../evidence/store.ts";
+ import type { Kernel } from "../kernel/kernel.ts";
+ import { normalizeArch } from "../probes/arch.ts";
++import type { NativeList } from "../probes/builtin/elf.ts";
+ import { familiesOf } from "../probes/builtin/identify.ts";
+ import { checkParams, normalizeParams, PREDICATES } from "./predicates.ts";
+ 
+@@ -61,6 +62,11 @@ function strs(v: Json | undefined): string[] {
+   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+ }
+ 
++/** Whether a native probe read this list of a file, or of a Mach-O slice, whole. */
++function readWhole(o: Obj, list: NativeList): boolean {
++  return !o.error && !strs(o.incomplete).includes(list);
++}
++
+ // Words that make a sentence state an absence. Matching is deliberately broad: a false match makes
+ // the claim unverifiable, never wrongly verified.
+ const NEGATION =
+@@ -231,17 +237,18 @@ export function createVerifier(opts: {
+         const r = await probe(probeId, {});
+         if (isOutcome(r)) return r;
+         const res = obj(r.result);
++        const slices = probeId === "macho.info" ? ((res.slices as Json[] | undefined) ?? []).map(obj) : [res];
+         const libs =
+           probeId === "elf.info"
+             ? strs(res.needed)
+             : probeId === "pe.info"
+               ? ((res.imports as Json[] | undefined) ?? []).map((i) => String(obj(i).dll))
+-              : ((res.slices as Json[] | undefined) ?? []).flatMap((s) =>
+-                  ((obj(s).dylibs as Json[] | undefined) ?? []).map((d) => String(obj(d).name)),
+-                );
++              : slices.flatMap((s) => ((s.dylibs as Json[] | undefined) ?? []).map((d) => String(obj(d).name)));
+         const lib = String(p.library);
+         const hit = libs.find((l) => linksMatch(l, lib, probeId !== "elf.info"));
+         if (hit) return out("verified", `links ${hit}`, r);
++        if (!slices.every((s) => readWhole(s, "links")))
++          return unv("the list of libraries was capped or could not be read whole", r);
+         return out("refuted", `static link list: ${libs.join(", ") || "(none)"}`, r);
+       }
+       case "native.arch":
+@@ -263,8 +270,7 @@ export function createVerifier(opts: {
+         const r = await probe(probeId, {});
+         if (isOutcome(r)) return r;
+         const res = obj(r.result);
+-        const n = (v: Json | undefined) => (typeof v === "number" ? v : 0);
+-        const notes = strs(res.notes);
++        const declared = obj(res.declared);
+         // Per slice: its architecture, its export names, and whether that list is the whole table.
+         const slices: { arch: string; exports: string[]; complete: boolean }[] =
+           probeId === "elf.info"
+@@ -272,9 +278,7 @@ export function createVerifier(opts: {
+                 {
+                   arch: String(res.machine),
+                   exports: strs(obj(res.exports).first),
+-                  complete:
+-                    strs(obj(res.exports).first).length === n(obj(res.exports).count) &&
+-                    !notes.some((x) => /symbol/.test(x)),
++                  complete: readWhole(res, "exports"),
+                 },
+               ]
+             : probeId === "pe.info"
+@@ -282,9 +286,7 @@ export function createVerifier(opts: {
+                   {
+                     arch: String(res.machine),
+                     exports: strs(obj(res.exports).names),
+-                    complete:
+-                      strs(obj(res.exports).names).length === n(obj(res.exports).count) &&
+-                      !notes.some((x) => /^export/.test(x)),
++                    complete: readWhole(res, "exports"),
+                   },
+                 ]
+               : probeId === "wasm.info"
+@@ -292,7 +294,8 @@ export function createVerifier(opts: {
+                     {
+                       arch: "wasm32",
+                       exports: ((res.exports as Json[] | undefined) ?? []).map((e) => String(obj(e).name)),
+-                      complete: res.truncated !== true,
++                      // a limitation that is not a cut list's: part of the file was not read
++                      complete: !("exports" in declared) && r.limitations.length <= Object.keys(declared).length,
+                     },
+                   ]
+                 : ((res.slices as Json[] | undefined) ?? []).map((s) => {
+@@ -300,7 +303,7 @@ export function createVerifier(opts: {
+                     return {
+                       arch: String(so.cpu),
+                       exports: strs(obj(so.exports).names),
+-                      complete: obj(so.exports).complete === true && !so.error,
++                      complete: readWhole(so, "exports"),
+                     };
+                   });
+         if (c.predicate === "native.arch") {
