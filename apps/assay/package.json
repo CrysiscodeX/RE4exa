@@ -40,7 +40,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "reax": "0.0.2",
-    "ws": "8.22.0"
+    "ws": "8.23.1"
   },
   "optionalDependencies": {
     "node-pty": "1.1.0"
