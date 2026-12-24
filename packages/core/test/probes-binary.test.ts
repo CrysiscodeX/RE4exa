@@ -217,3 +217,193 @@ test("wasm.info: sections, imports and exports; components and bad sections are 
     (e) => isCoreError(e, "probe_failed"),
   );
 });
+
+/** Appends `extra` to a makePe64 file without exports, inside its last section; `at` is its RVA. */
+function growPe(b: Uint8Array, extra: (at: number) => Buffer): Buffer {
+  const at = 0x2000 + b.length - 0x400; // .idata: RVA 0x2000, file offset 0x400
+  const out = Buffer.concat([b, extra(at)]);
+  const header = 0x44 + 20 + 240 + 40;
+  out.writeUInt32LE(out.length - 0x400, header + 8);
+  out.writeUInt32LE(out.length - 0x400, header + 16);
+  return out;
+}
+const PE_DIRS = 0x44 + 20 + 112;
+
+test("elf.info: many sections, libraries and long names are read whole; a limit reached is in the notes", async () => {
+  const long = "n".repeat(4096);
+  const whole = parseElf(
+    makeElf64({
+      extraSections: [...Array.from({ length: 5000 }, (_, i) => `.x${i}`), ".rustc"],
+      needed: Array.from({ length: 5000 }, (_, i) => `lib${i}.so`),
+      exports: [long],
+    }),
+  );
+  assert.deepEqual(whole.notes, []);
+  assert.deepEqual([whole.needed.length, whole.markers, whole.exports.first], [5000, ["rust"], [long]]);
+
+  const many = makeElf64({ extraSections: Array.from({ length: 65_290 }, () => ".x") });
+  assert.match(parseElf(many).notes.join(), /symbols may be missing: 65297 section headers/);
+  const listed = await runOn(elfInfo, many, "a.so");
+  assert.match(listed.limitations!.join(), /at most 128 section names are listed/);
+  const libs = parseElf(makeElf64({ needed: Array.from({ length: 9000 }, (_, i) => `lib${i}`) }));
+  assert.match(libs.notes.join(), /library names may be missing: 9005 dynamic section entries/);
+  const cut = parseElf(makeElf64({ exports: [`${long}n`], needed: [`${long}m`] }));
+  assert.deepEqual([cut.exports.first, cut.needed], [[long], [long]]);
+  assert.match(cut.notes.join(), /1 library names .* cut.*the names of 1 dynamic symbols are cut/);
+
+  // 1,100 program headers: the table is moved to the end and padded with empty entries
+  const b = makeElf64();
+  const heads = Buffer.concat([b, b.subarray(64, 64 + 3 * 56), new Uint8Array(1097 * 56)]);
+  heads.writeBigUInt64LE(BigInt(b.length), 32);
+  heads.writeUInt16LE(1100, 56);
+  const h = parseElf(heads);
+  assert.deepEqual(h.needed, ["libc.so.6"]);
+  assert.match(h.notes.join(), /library names may be missing: 1100 program headers/);
+});
+
+test("elf.info: a million symbols are counted; symbols that share a long name or have none do not multiply or vanish", () => {
+  const b = makeElf64({ exports: ["e".repeat(4000)], imports: [] });
+  const view = Buffer.from(b);
+  const header = Number(view.readBigUInt64LE(40)) + 3 * 64; // .dynsym
+  const symbol = view.subarray(Number(view.readBigUInt64LE(header + 24)) + 24).subarray(0, 24);
+  const withTable = (n: number, entry: Uint8Array) => {
+    const out = Buffer.concat([b, Buffer.alloc(n * 24, entry)]);
+    out.writeBigUInt64LE(BigInt(b.length), header + 24);
+    out.writeBigUInt64LE(BigInt(n * 24), header + 32);
+    return out;
+  };
+  assert.match(parseElf(withTable(1_000_001, new Uint8Array(24))).notes.join(), /1000001 dynamic symbols, of which/);
+  const file = withTable(50_000, symbol);
+  const shared = parseElf(file);
+  assert.equal(shared.exports.count, 49_999);
+  assert.ok(shared.exports.first.reduce((a, s) => a + s.length, 0) <= file.length + 16 * 1024 * 1024);
+  assert.match(shared.notes.join(), /the names of \d+ dynamic symbols are cut to 4096 bytes or missing/);
+  const outside = Buffer.from(symbol);
+  outside.writeUInt32LE(0x7fffffff, 0);
+  assert.match(parseElf(withTable(3, outside)).notes.join(), /2 dynamic symbols have a name outside the string table/);
+});
+
+test("pe.info: every import is read up to the limits; a limit reached is in the notes", () => {
+  const names = (n: number, name = "f") => Array.from({ length: n }, (_, i) => `${name}${i}`);
+  const functions = parsePe(makePe64({ imports: { "a.dll": [...names(5000), "x".repeat(4096)] } }));
+  assert.deepEqual([functions.imports[0]!.functions.length, functions.notes], [5001, []]);
+  assert.equal(functions.imports[0]!.functions[5000]!.length, 4096);
+  const dlls = parsePe(makePe64({ imports: Object.fromEntries(names(600).map((d) => [d, ["f"]])) }));
+  assert.deepEqual([dlls.imports.length, dlls.notes], [600, []]);
+
+  const all = parsePe(makePe64({ imports: { "a.dll": names(100_001) } }));
+  assert.equal(all.imports[0]!.functions.length, 100_000);
+  assert.match(all.notes.join(), /import function cap reached/);
+  const most = parsePe(makePe64({ imports: Object.fromEntries(names(4097).map((d) => [d, ["f"]])) }));
+  assert.equal(most.imports.length, 4096);
+  assert.match(most.notes.join(), /import directory: more than 4096 DLLs/);
+  const long = parsePe(makePe64({ imports: { ["d".repeat(257)]: ["x".repeat(4097)] } }));
+  assert.match(long.notes.join(), /import names: 2 are cut/);
+  const exp = parsePe(makePe64({ imports: { "a.dll": ["f"] }, exports: ["y".repeat(4097)] }));
+  assert.match(exp.notes.join(), /^export names: 1 are cut/);
+
+  // delay loading: descriptors that name one DLL, then the zero descriptor
+  const delayed = (n: number) => {
+    const b = growPe(makePe64(), (at) => {
+      const t = Buffer.alloc((n + 1) * 32 + 8);
+      for (let i = 0; i < n; i++) {
+        t.writeUInt32LE(1, i * 32);
+        t.writeUInt32LE(at + (n + 1) * 32, i * 32 + 4);
+      }
+      t.write("d.dll", (n + 1) * 32);
+      return t;
+    });
+    b.writeUInt32LE(0x2000 + makePe64().length - 0x400, PE_DIRS + 13 * 8);
+    return parsePe(b);
+  };
+  assert.deepEqual([delayed(300).imports.length, delayed(300).notes], [301, []]);
+  assert.match(delayed(4097).notes.join(), /import directory for delay loading: more than 4096 DLLs/);
+
+  const b = Buffer.concat([makePe64(), Buffer.alloc(97 * 40)]);
+  b.writeUInt16LE(97, 0x46);
+  assert.match(parsePe(b).notes.join(), /exports and imports may be missing: 97 sections/);
+});
+
+/** A thin arm64 Mach-O file with one load command, whose data starts at 32 + `size`. */
+function machoWith(cmd: number, size: number, fields: number[], data: Buffer): Buffer {
+  const h = Buffer.alloc(32 + size);
+  [0xfeedfacf, 0x100000c, 0, 6, 1, size, 0, 0, cmd, size, ...fields].forEach((v, i) => {
+    h.writeUInt32LE(v >>> 0, i * 4);
+  });
+  return Buffer.concat([h, data]);
+}
+const total = (names: string[]) => names.reduce((a, s) => a + s.length, 0);
+const ROOM = 16 * 1024 * 1024;
+const uleb3 = (v: number) => [(v & 0x7f) | 0x80, ((v >> 7) & 0x7f) | 0x80, (v >> 14) & 0x7f];
+/** A trie node with no name and `n` edges, each labelled with one byte. */
+const trieNode = (n: number, child: (i: number) => number) =>
+  Buffer.from([0, n, ...Array.from({ length: n }, (_, i) => [i + 1, 0, ...uleb3(child(i))]).flat()]);
+
+/** An exports trie of 200 * 200 names of 4,002 characters, in about 330 kB. */
+function deepTrie(): Buffer {
+  const n = 200;
+  const root = 2 + 4000 + 1 + 3;
+  const node = 2 + n * 5;
+  const leaves = root + node + n * node;
+  return Buffer.concat([
+    Buffer.from([0, 1]),
+    Buffer.alloc(4000, 0x61),
+    Buffer.from([0, ...uleb3(root)]),
+    trieNode(n, (i) => root + node + i * node),
+    ...Array.from({ length: n }, (_, a) => trieNode(n, (i) => leaves + (a * n + i) * 3)),
+    Buffer.alloc(n * n * 3, Buffer.from([1, 0, 0])),
+  ]);
+}
+
+test("macho.info: names that share bytes stay within the file's size plus 16 MiB, for all slices together", async () => {
+  const trie = deepTrie();
+  const one = machoWith(0x80000033, 16, [48, trie.length], trie);
+  const exports = parseMachO(one).slices[0]!;
+  assert.ok(total(exports.exports.names) <= one.length + ROOM, `${total(exports.exports.names)}`);
+  assert.equal(exports.exports.complete, false);
+  assert.match(exports.notes!.join(), /export and import names stop here/);
+  const probe = await runOn(machoInfo, one, "a.dylib");
+  assert.match(probe.limitations!.join(), /slice arm64: export and import names stop here/);
+
+  // 30,000 undefined symbols that share one name of 4,000 bytes
+  const n = 30_000;
+  const nlist = Buffer.alloc(16);
+  nlist.writeUInt32LE(1, 0);
+  nlist[4] = 1;
+  const nul = Buffer.alloc(1);
+  const table = Buffer.concat([Buffer.alloc(n * 16, nlist), nul, Buffer.alloc(4000, 0x62), nul]);
+  const two = machoWith(2, 24, [56, n, 56 + n * 16, 4002], table);
+  const imports = parseMachO(two).slices[0]!;
+  assert.ok(total(imports.imports.names) <= two.length + ROOM);
+  assert.equal(imports.imports.complete, false);
+
+  const fat = makeFat(Array.from({ length: 8 }, () => ({ cpu: "arm64" as const, bytes: one })));
+  const kept = parseMachO(fat).slices.reduce((a, s) => a + total(s.exports.names), 0);
+  assert.ok(kept <= fat.length + ROOM, `${kept}`);
+
+  // a segment with more sections than the old limit is read whole
+  const small = parseMachO(
+    makeMachO({ sections: [...Array.from({ length: 600 }, (_, i) => `s${i}`), "__go_buildinfo"] }),
+  );
+  assert.deepEqual([small.slices[0]!.markers, small.slices[0]!.notes], [["go-buildinfo"], undefined]);
+});
+
+test("macho.info: trie nodes that start inside one another's labels are read within a bound", () => {
+  // 200 * 250 edges lead into one run of 200,000 bytes: each node there reads a label from the run
+  const groups = 200;
+  const edges = 250;
+  const first = 2 + groups * 5;
+  const node = 2 + edges * 5;
+  const run = first + groups * node;
+  const trie = Buffer.concat([
+    trieNode(groups, (i) => first + i * node),
+    ...Array.from({ length: groups }, (_, g) => trieNode(edges, (i) => run + g * edges + i)),
+    Buffer.alloc(200_000, 0x01),
+    Buffer.alloc(4),
+  ]);
+  const start = performance.now();
+  const s = parseMachO(machoWith(0x80000033, 16, [48, trie.length], trie)).slices[0]!;
+  assert.equal(s.exports.complete, false);
+  const ms = performance.now() - start;
+  assert.ok(ms < 1500, `${Math.round(ms)} ms`);
+});

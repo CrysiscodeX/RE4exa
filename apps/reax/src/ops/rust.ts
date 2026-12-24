@@ -6,6 +6,7 @@ import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
 import "../errors.ts";
 import { LAYOUT_FORMATS, type LayoutSlice, layout } from "../readers/layout.ts";
+import { capNotes, prefixNotes, quote } from "../readers/limits.ts";
 import {
   RUST_CAPS,
   RUST_EDGE_CAP,
@@ -68,15 +69,16 @@ export function rustInventory(
   const markers: string[] = [];
   for (const s of slices) {
     const pre = slices.length > 1 ? `${s.arch}: ` : "";
-    for (const n of s.notes) limitations.push(`${pre}${n}`);
+    const prefixed = (notes: string[]) => (pre ? prefixNotes(s.arch, notes) : notes);
+    limitations.push(...prefixed(s.notes));
     const d = rustDeps(b, s, format, caps);
     const m = rustMarkers(b, s, format, caps.markers);
     if (d) {
-      for (const n of d.notes) limitations.push(`${pre}${n}`);
+      limitations.push(...prefixed(d.notes));
       for (const p of d.packages) {
         if (p.dependencies.length > RUST_LISTED_DEPS_CAP) {
           limitations.push(
-            `${pre}package ${p.index} (${p.name}) has ${p.dependencies.length} dependencies; the first ${RUST_LISTED_DEPS_CAP} are listed`,
+            `${pre}package ${p.index} (${quote(p.name)}) has ${p.dependencies.length} dependencies; the first ${RUST_LISTED_DEPS_CAP} are listed`,
           );
           p.dependencies = p.dependencies.slice(0, RUST_LISTED_DEPS_CAP);
           p.dependsOn = p.dependsOn.slice(0, RUST_LISTED_DEPS_CAP);
@@ -85,7 +87,11 @@ export function rustInventory(
       }
     }
     if (!m.scope.complete && !m.rustc && !d)
-      limitations.push(`${pre}the marker scan stopped at its ${caps.markers}-byte cap`);
+      limitations.push(
+        m.scope.bytes < caps.markers
+          ? `${pre}read-only data runs past the end of the file; the marker scan could not read it whole`
+          : `${pre}the marker scan stopped at its ${caps.markers}-byte cap`,
+      );
     rustcVersion ??= m.rustcVersion;
     for (const x of m.markers) if (!markers.includes(x)) markers.push(x);
     out.push({
@@ -116,7 +122,7 @@ export function rustInventory(
     markers,
     slices: out,
     packages,
-    limitations,
+    limitations: capNotes(limitations),
   };
 }
 

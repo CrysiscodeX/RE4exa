@@ -61,7 +61,9 @@ export function reaxProbes(): ReaxProbe[] {
         coverage: {
           status: r.coverage,
           examined: 1,
-          skipped: r.limitations.map((l) => ({ what: op.name, reason: l })),
+          // beside complete, a limitation is a fact about the file or the scope: nothing was skipped,
+          // and core refuses a complete record that lists something skipped
+          skipped: r.coverage === "complete" ? [] : r.limitations.map((l) => ({ what: op.name, reason: l })),
           unresolved: 0,
           unclaimed: 0,
         },

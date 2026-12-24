@@ -6,6 +6,10 @@ import { normalizeArch } from "@re4exa/core/probes/arch";
 import { parseElf } from "@re4exa/core/probes/builtin/elf";
 import { parseMachO } from "@re4exa/core/probes/builtin/macho";
 import { parsePe } from "@re4exa/core/probes/builtin/pe";
+import { budget, capNotes, Names } from "./limits.ts";
+
+/** Most sections (ELF: also segments) listed. */
+const MAX = 65_536;
 
 export interface Region {
   index: number;
@@ -40,6 +44,7 @@ export interface LayoutSlice {
   entry: string | null;
   sections: Region[];
   segments: Region[];
+  /** What of these tables could not be read: a result that needs them is partial. */
   notes: string[];
 }
 
@@ -163,7 +168,7 @@ function elfLayout(b: Uint8Array): LayoutSlice {
     if (shstrndx === 0xffff) shstrndx = r.u32(shoff + (is64 ? 40 : 24));
     if (phnum === 0xffff) phnum = r.u32(shoff + (is64 ? 44 : 28));
   }
-  const MAX = 65_536;
+  const names = new Names(b);
   const sections: Region[] = [];
   if (shoff > 0 && shnum > 0) {
     if (shentsize < (is64 ? 64 : 40)) notes.push("section header entries are smaller than the format's");
@@ -187,11 +192,15 @@ function elfLayout(b: Uint8Array): LayoutSlice {
         });
       }
       const strtab = raw[shstrndx];
+      const noName = raw.filter(
+        (s) => s.name !== 0 && !(strtab && s.name < strtab.size && r.has(Number(strtab.offset) + s.name, 1)),
+      ).length;
+      if (noName) notes.push(`${noName} section names lie outside the section name table or the file`);
       raw.forEach((s, i) => {
         let name = "";
         if (strtab && s.name < strtab.size) {
           const base = Number(strtab.offset);
-          name = r.cstr(base + s.name, 4096, base + Number(strtab.size));
+          name = names.at(base + s.name, base + Number(strtab.size));
         }
         const size = num(s.size, `section ${i} size`, notes);
         const nobits = s.type === 8 || s.type === 0;
@@ -216,7 +225,11 @@ function elfLayout(b: Uint8Array): LayoutSlice {
   if (phoff > 0 && phnum > 0) {
     if (phentsize < (is64 ? 56 : 32)) notes.push("program header entries are smaller than the format's");
     else
-      for (let i = 0; i < Math.min(phnum, MAX); i++) {
+      for (let i = 0; i < phnum; i++) {
+        if (i >= MAX) {
+          notes.push(`${phnum} program headers; the first ${MAX} are listed`);
+          break;
+        }
         const o = phoff + i * phentsize;
         if (!r.has(o, is64 ? 56 : 32)) {
           notes.push(`the program header table is cut after ${i} of ${phnum} entries`);
@@ -252,7 +265,7 @@ function elfLayout(b: Uint8Array): LayoutSlice {
     entry: entry ? hex(entry) : null,
     sections,
     segments,
-    notes,
+    notes: capNotes([...notes, ...names.notes()]),
   };
 }
 
@@ -271,6 +284,7 @@ function peLayout(b: Uint8Array): LayoutSlice {
   const magic = r.u16(opt);
   const imageBase = magic === 0x20b ? r.u64(opt + 24) : BigInt(r.u32(opt + 28));
   const strtab = symptr ? symptr + nsyms * 18 : 0;
+  const names = new Names(b);
   const sections: Region[] = [];
   const table = opt + optSize;
   for (let i = 0; i < nsec; i++) {
@@ -282,7 +296,7 @@ function peLayout(b: Uint8Array): LayoutSlice {
     let name = r.cstr(o, 8);
     // a long name lives in the COFF string table: "/<decimal offset>"
     if (/^\/\d+$/.test(name) && strtab && r.has(strtab + Number(name.slice(1)), 1))
-      name = r.cstr(strtab + Number(name.slice(1)), 4096);
+      name = names.at(strtab + Number(name.slice(1)));
     const vsize = r.u32(o + 8);
     const rva = r.u32(o + 12);
     const rawSize = r.u32(o + 16);
@@ -309,7 +323,7 @@ function peLayout(b: Uint8Array): LayoutSlice {
     entry: r.u32(opt + 16) ? hex(imageBase + BigInt(r.u32(opt + 16))) : null,
     sections,
     segments: [],
-    notes,
+    notes: capNotes([...notes, ...names.notes()]),
   };
 }
 
@@ -434,26 +448,42 @@ function machoThin(all: Uint8Array, base: number, size: number, arch: string): L
       if (g.offset !== null && g.addr !== null && at >= BigInt(g.offset) && at < BigInt(g.offset + g.fileSize))
         entry = hex(BigInt(g.addr) + (at - BigInt(g.offset)));
     }
-  return { arch, base, imageBase: null, entry, sections, segments, notes };
+  return { arch, base, imageBase: null, entry, sections, segments, notes: capNotes(notes) };
+}
+
+/** Where each slice of a universal binary lies. Refuses a file with no slices, more slices than any real file has, and
+ * slices that overlap: one part of the file would be read once for every slice that names it. */
+export function fatSlices(b: Uint8Array): { offset: number; size: number }[] {
+  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const fat64 = d.getUint32(0, false) === 0xcafebabf;
+  const n = d.getUint32(4, false);
+  if (n === 0 || n > 64) throw new Error(`the header lists ${n} slices`);
+  if (8 + n * (fat64 ? 32 : 20) > b.length) throw new Error("the slice table runs past the end of the file");
+  const out: { offset: number; size: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const e = 8 + i * (fat64 ? 32 : 20);
+    const offset = fat64 ? Number(d.getBigUint64(e + 8, false)) : d.getUint32(e + 8, false);
+    const size = fat64 ? Number(d.getBigUint64(e + 16, false)) : d.getUint32(e + 12, false);
+    const j = out.findIndex((x) => offset < x.offset + x.size && x.offset < offset + size);
+    if (j >= 0) throw new Error(`slices ${j} and ${i} overlap`);
+    out.push({ offset, size });
+  }
+  return out;
 }
 
 function machoLayout(b: Uint8Array): LayoutSlice[] {
+  const be = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const magic = be.getUint32(0, false);
+  const fat = magic === 0xcafebabe || magic === 0xcafebabf ? fatSlices(b) : null;
   let info: { slices: { cpu: string }[] } = { slices: [] };
   try {
     info = parseMachO(b);
   } catch {
     // each slice still gets its layout; its architecture is then unknown
   }
-  const be = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  const magic = be.getUint32(0, false);
-  if (magic === 0xcafebabe || magic === 0xcafebabf) {
-    const fat64 = magic === 0xcafebabf;
-    const n = be.getUint32(4, false);
+  if (fat) {
     const out: LayoutSlice[] = [];
-    for (let i = 0; i < n; i++) {
-      const e = 8 + i * (fat64 ? 32 : 20);
-      const offset = fat64 ? Number(be.getBigUint64(e + 8, false)) : be.getUint32(e + 8, false);
-      const size = fat64 ? Number(be.getBigUint64(e + 16, false)) : be.getUint32(e + 12, false);
+    for (const [i, { offset, size }] of fat.entries()) {
       const arch = normalizeArch(info.slices[i]?.cpu ?? "unknown");
       if (offset + size > b.length) {
         out.push({
@@ -507,10 +537,15 @@ function leb(b: Uint8Array, o: number): { v: number; n: number } {
 }
 
 function wasmLayout(b: Uint8Array): LayoutSlice {
+  const names = new Names(b);
   const notes: string[] = [];
   const sections: Region[] = [];
   let o = 8;
   while (o < b.length) {
+    if (sections.length >= MAX) {
+      notes.push(`more than ${MAX} sections; the first ${MAX} are listed`);
+      break;
+    }
     const id = b[o]!;
     let size: { v: number; n: number };
     try {
@@ -528,7 +563,7 @@ function wasmLayout(b: Uint8Array): LayoutSlice {
     if (id === 0) {
       try {
         const l = leb(b, payload);
-        name = new TextDecoder("utf-8", { fatal: false }).decode(b.subarray(payload + l.n, payload + l.n + l.v));
+        name = names.slice(payload + l.n, Math.min(l.v, b.length - payload - l.n));
       } catch {
         notes.push(`custom section ${sections.length} has no readable name`);
       }
@@ -548,7 +583,15 @@ function wasmLayout(b: Uint8Array): LayoutSlice {
     });
     o = payload + size.v;
   }
-  return { arch: "wasm32", base: 0, imageBase: null, entry: null, sections, segments: [], notes };
+  return {
+    arch: "wasm32",
+    base: 0,
+    imageBase: null,
+    entry: null,
+    sections,
+    segments: [],
+    notes: capNotes([...notes, ...names.notes()]),
+  };
 }
 
 export const LAYOUT_FORMATS = ["elf", "pe", "macho", "macho-fat", "wasm"] as const;
@@ -570,16 +613,119 @@ export function layout(b: Uint8Array, format: string): LayoutSlice[] {
   }
 }
 
+/** How many of these sections or segments list bytes past the end of the file. */
+export function pastEnd(regions: readonly Region[], length: number): number {
+  return regions.filter((x) => x.offset !== null && x.fileSize > 0 && x.offset + x.fileSize > length).length;
+}
+
+/** The entropy of every section with at least `min` bytes in the file, and how many were left out
+ * because sections overlap: the bytes counted in all stay within budget(). */
+export function sectionEntropy(
+  b: Uint8Array,
+  slices: readonly LayoutSlice[],
+  min: number,
+): { sections: { slice: LayoutSlice; section: Region; offset: number; entropy: number }[]; overlapping: number } {
+  const sections: { slice: LayoutSlice; section: Region; offset: number; entropy: number }[] = [];
+  let room = budget(b.length);
+  let overlapping = 0;
+  for (const slice of slices)
+    for (const section of slice.sections) {
+      const { offset, fileSize } = section;
+      if (offset === null || fileSize < min || offset + fileSize > b.length) continue;
+      if (fileSize > room) {
+        overlapping++;
+        continue;
+      }
+      room -= fileSize;
+      const c = new Uint32Array(256);
+      for (let i = offset; i < offset + fileSize; i++) c[b[i]!]!++;
+      sections.push({ slice, section, offset, entropy: entropy(c, fileSize) });
+    }
+  return { sections, overlapping };
+}
+
+/** Shannon entropy of a byte histogram, in bits per byte (0 to 8). */
+export function entropy(counts: Uint32Array, n: number): number {
+  if (n === 0) return 0;
+  let h = 0;
+  for (let i = 0; i < 256; i++) {
+    const c = counts[i]!;
+    if (c === 0) continue;
+    const p = c / n;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+/** A lookup of the range that holds a value, by binary search: the first one, in the order given,
+ * where ranges overlap. `end` is exclusive. */
+export function rangeFinder<N extends number | bigint, T extends { start: N; end: N }>(
+  ranges: readonly T[],
+): (v: N) => T | null {
+  const points = [...new Set(ranges.flatMap((r) => (r.start < r.end ? [r.start, r.end] : [])))].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  /** The index of the greatest point not above v, or -1. */
+  const at = (v: N) => {
+    let lo = -1;
+    let hi = points.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (points[mid]! <= v) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  // owner[i] holds the values from points[i] up to points[i + 1]; next[i] leads to the first
+  // interval from i on that has no owner yet, so each interval is given out once
+  const owner: (T | null)[] = points.map(() => null);
+  const next = Uint32Array.from({ length: points.length + 1 }, (_, i) => i);
+  const free = (i: number) => {
+    let j = i;
+    while (next[j] !== j) {
+      next[j] = next[next[j]!]!;
+      j = next[j]!;
+    }
+    return j;
+  };
+  for (const r of ranges) {
+    if (r.start >= r.end) continue;
+    const end = at(r.end);
+    for (let i = free(at(r.start)); i < end; i = free(i)) {
+      owner[i] = r;
+      next[i] = i + 1;
+    }
+  }
+  return (v) => owner[at(v)] ?? null;
+}
+
+/** The file offset of an RVA in a PE, through the bytes its sections have in the file, or null. */
+export function rvaToOffset(s: LayoutSlice): (rva: number) => number | null {
+  const base = BigInt(s.imageBase ?? "0x0");
+  const find = rangeFinder(
+    s.sections.flatMap((x) => {
+      if (x.addr === null || x.offset === null) return [];
+      const start = Number(BigInt(x.addr) - base);
+      return [{ start, end: start + x.fileSize, offset: x.offset }];
+    }),
+  );
+  return (rva) => {
+    const r = find(rva);
+    return r && r.offset + (rva - r.start);
+  };
+}
+
+/** The regions that load bytes from the file. */
+const loads = (s: LayoutSlice) =>
+  s.segments.length ? s.segments.filter((g) => g.kind === "PT_LOAD" || g.kind.startsWith("LC_SEGMENT")) : s.sections;
+
 /** The file offset an address maps to, through the regions that load bytes from the file. */
 export function addressToOffset(
   s: LayoutSlice,
   addr: bigint,
 ): { offset: number | null; region: Region | null; section: Region | null } {
-  const loads = s.segments.length
-    ? s.segments.filter((g) => g.kind === "PT_LOAD" || g.kind.startsWith("LC_SEGMENT"))
-    : s.sections;
   const section = s.sections.find((x) => x.addr !== null && x.size > 0 && within(addr, x.addr, x.size)) ?? null;
-  for (const g of loads) {
+  for (const g of loads(s)) {
     if (g.addr === null || !within(addr, g.addr, g.size)) continue;
     const delta = Number(addr - BigInt(g.addr));
     return { offset: g.offset !== null && delta < g.fileSize ? g.offset + delta : null, region: g, section };
@@ -587,17 +733,31 @@ export function addressToOffset(
   return { offset: null, region: null, section };
 }
 
+/** addressToOffset's offsets for many addresses of one slice, by binary search. */
+export function offsetFinder(s: LayoutSlice): (addr: bigint) => number | null {
+  const find = rangeFinder(
+    loads(s).flatMap((region) => {
+      if (region.addr === null) return [];
+      const start = BigInt(region.addr);
+      return [{ start, end: start + BigInt(region.size), region }];
+    }),
+  );
+  return (addr) => {
+    const r = find(addr);
+    if (r === null || r.region.offset === null) return null;
+    const delta = Number(addr - r.start);
+    return delta < r.region.fileSize ? r.region.offset + delta : null;
+  };
+}
+
 /** The address a file offset is loaded at, through the same regions. */
 export function offsetToAddress(
   s: LayoutSlice,
   offset: number,
 ): { addr: string | null; region: Region | null; section: Region | null } {
-  const loads = s.segments.length
-    ? s.segments.filter((g) => g.kind === "PT_LOAD" || g.kind.startsWith("LC_SEGMENT"))
-    : s.sections;
   const section =
     s.sections.find((x) => x.offset !== null && offset >= x.offset && offset < x.offset + x.fileSize) ?? null;
-  for (const g of loads) {
+  for (const g of loads(s)) {
     if (g.offset === null || g.addr === null || offset < g.offset || offset >= g.offset + g.fileSize) continue;
     return { addr: hex(BigInt(g.addr) + BigInt(offset - g.offset)), region: g, section };
   }

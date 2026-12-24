@@ -556,7 +556,7 @@
     },
     {
       "id": "elf.info",
-      "version": "2",
+      "version": "3",
       "predicate": "elf.info",
       "cost": "cheap",
       "platforms": [
@@ -568,7 +568,7 @@
     },
     {
       "id": "pe.info",
-      "version": "2",
+      "version": "3",
       "predicate": "pe.info",
       "cost": "cheap",
       "platforms": [
@@ -580,7 +580,7 @@
     },
     {
       "id": "macho.info",
-      "version": "2",
+      "version": "3",
       "predicate": "macho.info",
       "cost": "cheap",
       "platforms": [

@@ -4,7 +4,17 @@ import { CoreError } from "@re4exa/core/errors";
 import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
 import "../errors.ts";
-import { addressToOffset, LAYOUT_FORMATS, type LayoutSlice, layout, offsetToAddress } from "../readers/layout.ts";
+import {
+  addressToOffset,
+  entropy,
+  LAYOUT_FORMATS,
+  type LayoutSlice,
+  layout,
+  offsetToAddress,
+  pastEnd,
+  sectionEntropy,
+} from "../readers/layout.ts";
+import { capNotes, prefixNotes } from "../readers/limits.ts";
 import { pageStream, SCAN_CAP } from "./bytes.ts";
 import { ForwardReader, readHead, target } from "./file.ts";
 import { PAGE_INPUT } from "./page.ts";
@@ -65,7 +75,7 @@ export const inventorySegments: Operation = {
   covers: ["rea.tool/list_segments", "rea.tool/inspect_binary_layout"],
   async run(ctx, args): Promise<OpResult> {
     const l = layoutOf(ctx, args.path);
-    const limitations = l.slices.flatMap((s) => s.notes.map((n) => `${s.arch}: ${n}`));
+    const limitations = capNotes(l.slices.flatMap((s) => prefixNotes(s.arch, s.notes)));
     const text = [
       `${l.rel}: ${l.format}, ${l.slices.length} slice${l.slices.length === 1 ? "" : "s"}`,
       ...l.slices.flatMap((s) => [
@@ -167,19 +177,6 @@ export const readAddress: Operation = {
   },
 };
 
-/** Shannon entropy of a byte histogram, in bits per byte (0 to 8). */
-export function entropy(counts: Uint32Array, n: number): number {
-  if (n === 0) return 0;
-  let h = 0;
-  for (let i = 0; i < 256; i++) {
-    const c = counts[i]!;
-    if (c === 0) continue;
-    const p = c / n;
-    h -= p * Math.log2(p);
-  }
-  return h;
-}
-
 const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
 
 export const readEntropy: Operation = {
@@ -199,7 +196,7 @@ export const readEntropy: Operation = {
   },
   effect: "read",
   cost: "medium",
-  untrusted: false,
+  untrusted: true, // section names, and the file's name
   platforms: [...ALL],
   examples: [
     {
@@ -236,24 +233,28 @@ export const readEntropy: Operation = {
       const head = readHead(t.abs, Math.min(r.size, IDENTIFY_HEAD));
       const format = identifyBytes(head.bytes, t.rel, r.size).format;
       const limitations: string[] = [];
-      if ((LAYOUT_FORMATS as readonly string[]).includes(format) && r.size <= NATIVE_CAP) {
+      const native = (LAYOUT_FORMATS as readonly string[]).includes(format);
+      if (native && r.size > NATIVE_CAP)
+        limitations.push(
+          `section entropy is missing: the file is over the ${NATIVE_CAP}-byte limit for reading tables`,
+        );
+      if (native && r.size <= NATIVE_CAP) {
         try {
           const all = readHead(t.abs, NATIVE_CAP).bytes;
-          sections = layout(all, format).flatMap((s) =>
-            s.sections
-              .filter((x) => x.offset !== null && x.fileSize > 0 && x.offset + x.fileSize <= all.length)
-              .map((x) => {
-                const c = new Uint32Array(256);
-                for (let i = x.offset!; i < x.offset! + x.fileSize; i++) c[all[i]!]!++;
-                return {
-                  slice: s.arch,
-                  name: x.name,
-                  offset: x.offset!,
-                  size: x.fileSize,
-                  entropy: round6(entropy(c, x.fileSize)),
-                };
-              }),
-          );
+          const slices = layout(all, format);
+          for (const s of slices) limitations.push(...prefixNotes(s.arch, s.notes));
+          const outside = slices.reduce((n, s) => n + pastEnd(s.sections, all.length), 0);
+          if (outside) limitations.push(`${outside} sections run past the end of the file; their entropy is missing`);
+          const read = sectionEntropy(all, slices, 1);
+          if (read.overlapping)
+            limitations.push(`${read.overlapping} sections overlap others; their entropy was not computed`);
+          sections = read.sections.map((x) => ({
+            slice: x.slice.arch,
+            name: x.section.name,
+            offset: x.offset,
+            size: x.section.fileSize,
+            entropy: round6(x.entropy),
+          }));
         } catch (e) {
           limitations.push(`section entropy is missing: the tables cannot be read (${(e as Error).message})`);
         }
@@ -274,7 +275,7 @@ export const readEntropy: Operation = {
           ...p.items.map((b) => `  ${b.offset}+${b.size}: ${b.entropy}`),
         ].join("\n"),
         coverage: limitations.length ? "partial" : "complete",
-        limitations,
+        limitations: capNotes(limitations),
       };
     } finally {
       r.close();

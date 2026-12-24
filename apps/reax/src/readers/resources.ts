@@ -2,7 +2,8 @@
 // of the ones agents ask about: version information (fixed file info and every StringFileInfo
 // value), string tables and the side-by-side manifest. Checked against llvm-readobj
 // --coff-resources (the tree) and pefile (the decoded version information and strings).
-import type { LayoutSlice } from "./layout.ts";
+import { type LayoutSlice, rvaToOffset } from "./layout.ts";
+import { capNotes, Names, quote, setOwn } from "./limits.ts";
 
 export interface Resource {
   type: string;
@@ -61,41 +62,56 @@ const TYPES: Record<number, string> = {
 };
 
 const utf16 = new TextDecoder("utf-16le");
+/** Most bytes of the manifest returned. */
+const MANIFEST_CAP = 64 * 1024;
+/** Most VERSIONINFO resources tried before one reads. */
+const VERSION_TRIES = 8;
+/** Most resources listed. */
+const RESOURCE_CAP = 100_000;
 
 export function peResources(b: Uint8Array, s: LayoutSlice): ResourceSet {
   const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const out: ResourceSet = { resources: [], version: null, strings: [], manifest: null, notes: [] };
   const ok = (o: number, n: number) => o >= 0 && o + n <= b.length;
-  const base = BigInt(s.imageBase ?? "0x0");
-  const off = (rva: number): number | null => {
-    for (const x of s.sections) {
-      if (x.addr === null || x.offset === null) continue;
-      const start = Number(BigInt(x.addr) - base);
-      if (rva >= start && rva < start + x.fileSize) return x.offset + (rva - start);
-    }
-    return null;
-  };
+  const off = rvaToOffset(s);
   const pe = d.getUint32(0x3c, true);
   const opt = pe + 24;
   const plus = d.getUint16(opt, true) === 0x20b;
   const dirs = opt + (plus ? 112 : 96);
-  if (d.getUint32(opt + (plus ? 108 : 92), true) <= 2) return out;
+  if (!ok(dirs, 0)) {
+    out.notes.push("the optional header runs past the end of the file");
+    return out;
+  }
+  if (d.getUint32(dirs - 4, true) <= 2) return out;
+  if (!ok(dirs, 24)) {
+    out.notes.push("the data directories run past the end of the file");
+    return out;
+  }
   const rsrcRva = d.getUint32(dirs + 16, true);
-  if (!rsrcRva) return out;
-  const root = off(rsrcRva);
+  if (!rsrcRva && !d.getUint32(dirs + 20, true)) return out;
+  const root = rsrcRva ? off(rsrcRva) : null;
   if (root === null) {
     out.notes.push("the resource directory maps to no bytes in the file");
     return out;
   }
+  const names = new Names(b);
   const seen = new Set<number>();
+  let skipped = 0; // entries that are not where the three-level tree puts them, or that the file cuts
+  // directories that do not overlap hold no more entries than the file has room for
+  let room = Math.floor(b.length / 8);
+  const decoded = new Map<number, string>(); // by offset: many entries can name one string
+  let noName = 0;
   const label = (raw: number): { name: string; id: number | null } => {
-    if (raw & 0x80000000) {
-      const o = root + (raw & 0x7fffffff);
-      if (!ok(o, 2)) return { name: "", id: null };
-      const len = d.getUint16(o, true);
-      return { name: ok(o + 2, len * 2) ? utf16.decode(b.subarray(o + 2, o + 2 + len * 2)) : "", id: null };
+    if (!(raw & 0x80000000)) return { name: String(raw), id: raw };
+    const o = root + (raw & 0x7fffffff);
+    let name = decoded.get(o);
+    if (name === undefined) {
+      const len = ok(o, 2) ? d.getUint16(o, true) : 0;
+      if (!ok(o + 2, len * 2)) noName++;
+      name = ok(o + 2, len * 2) ? names.utf16(o + 2, len) : "";
+      decoded.set(o, name);
     }
-    return { name: String(raw), id: raw };
+    return { name, id: null };
   };
   const entries = (dirOff: number): { label: number; child: number; isDir: boolean }[] => {
     if (seen.has(dirOff) || !ok(dirOff, 16)) {
@@ -105,29 +121,45 @@ export function peResources(b: Uint8Array, s: LayoutSlice): ResourceSet {
     seen.add(dirOff);
     const n = d.getUint16(dirOff + 12, true) + d.getUint16(dirOff + 14, true);
     const list: { label: number; child: number; isDir: boolean }[] = [];
-    for (let i = 0; i < Math.min(n, 65_536); i++) {
+    for (let i = 0; i < n; i++) {
       const e = dirOff + 16 + i * 8;
-      if (!ok(e, 8)) break;
+      if (i >= 65_536 || !ok(e, 8) || room-- <= 0) {
+        skipped += n - i;
+        break;
+      }
       const to = d.getUint32(e + 4, true);
       list.push({ label: d.getUint32(e, true), child: root + (to & 0x7fffffff), isDir: (to & 0x80000000) !== 0 });
     }
     return list;
   };
-  for (const t of entries(root)) {
-    if (!t.isDir) continue;
+  tree: for (const t of entries(root)) {
+    if (!t.isDir) {
+      skipped++;
+      continue;
+    }
     const tl = label(t.label);
     const type = tl.id !== null ? (TYPES[tl.id] ?? `#${tl.id}`) : tl.name;
     for (const n of entries(t.child)) {
-      if (!n.isDir) continue;
+      if (!n.isDir) {
+        skipped++;
+        continue;
+      }
       const nl = label(n.label);
       for (const l of entries(n.child)) {
-        if (l.isDir || !ok(l.child, 16)) continue;
+        if (l.isDir || !ok(l.child, 16)) {
+          skipped++;
+          continue;
+        }
+        if (out.resources.length >= RESOURCE_CAP) {
+          out.notes.push(`more than ${RESOURCE_CAP} resources; the rest are not listed`);
+          break tree;
+        }
         const rva = d.getUint32(l.child, true);
         const size = d.getUint32(l.child + 4, true);
         out.resources.push({
-          type,
+          type: names.keep(type),
           typeId: tl.id,
-          name: nl.name,
+          name: names.keep(nl.name),
           nameId: nl.id,
           language: l.label & 0xffff,
           rva,
@@ -137,42 +169,59 @@ export function peResources(b: Uint8Array, s: LayoutSlice): ResourceSet {
         });
       }
     }
-    if (out.resources.length > 100_000) {
-      out.notes.push("more than 100000 resources; the rest are not listed");
-      break;
-    }
   }
+  if (skipped) out.notes.push(`${skipped} resource entries could not be read`);
+  if (noName) out.notes.push(`${noName} resource names run past the end of the file`);
+  let outside = 0;
+  let tries = 0;
   for (const r of out.resources) {
-    if (r.offset === null || !ok(r.offset, r.size)) continue;
+    if (r.typeId !== 6 && r.typeId !== 16 && r.typeId !== 24) continue; // only these are decoded
+    if (r.offset === null || !ok(r.offset, r.size)) {
+      outside++;
+      continue;
+    }
     const data = b.subarray(r.offset, r.offset + r.size);
     try {
-      if (r.typeId === 16 && !out.version) out.version = versionInfo(data);
-      else if (r.typeId === 6 && r.nameId !== null) out.strings.push(...stringTable(data, r.nameId, r.language));
-      else if (r.typeId === 24 && out.manifest === null)
-        out.manifest = new TextDecoder("utf-8").decode(data.subarray(0, 64 * 1024));
+      if (r.typeId === 16 && !out.version && tries++ < VERSION_TRIES) out.version = versionInfo(data, out.notes);
+      else if (r.typeId === 6 && r.nameId !== null) {
+        // tables can share their data; once the text kept passes the bound, no more is decoded
+        if (names.spent) names.cut++;
+        else out.strings.push(...stringTable(data, r.nameId, r.language, names));
+      } else if (r.typeId === 24 && out.manifest === null) {
+        out.manifest = new TextDecoder("utf-8").decode(data.subarray(0, MANIFEST_CAP));
+        if (data.length > MANIFEST_CAP)
+          out.notes.push(`the manifest is ${data.length} bytes; the first ${MANIFEST_CAP} are given`);
+      }
     } catch (e) {
-      out.notes.push(`${r.type} ${r.name}: ${(e as Error).message}`);
+      out.notes.push(`${quote(r.type)} ${quote(r.name)}: ${(e as Error).message}`);
     }
   }
+  if (outside) out.notes.push(`the data of ${outside} resources maps to no bytes in the file or runs past its end`);
+  out.notes = capNotes([...out.notes, ...names.notes()]);
   return out;
 }
 
 /** A string table block: 16 counted UTF-16 strings, ids (block - 1) * 16 + i. */
-function stringTable(data: Uint8Array, block: number, language: number) {
+function stringTable(data: Uint8Array, block: number, language: number, names: Names) {
   const d = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const out: { id: number; language: number; text: string }[] = [];
   let o = 0;
   for (let i = 0; i < 16 && o + 2 <= data.length; i++) {
     const len = d.getUint16(o, true);
     o += 2;
-    if (len) out.push({ id: (block - 1) * 16 + i, language, text: utf16.decode(data.subarray(o, o + len * 2)) });
+    if (len)
+      out.push({
+        id: (block - 1) * 16 + i,
+        language,
+        text: names.keep(utf16.decode(data.subarray(o, o + len * 2)), 65_535),
+      });
     o += len * 2;
   }
   return out;
 }
 
 /** VS_VERSIONINFO: a tree of { wLength, wValueLength, wType, szKey, padding, value, children }. */
-function versionInfo(data: Uint8Array): VersionInfo {
+function versionInfo(data: Uint8Array, notes: string[]): VersionInfo {
   const d = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const align = (o: number) => (o + 3) & ~3;
   const node = (o: number) => {
@@ -187,7 +236,8 @@ function versionInfo(data: Uint8Array): VersionInfo {
     }
     const valueAt = align(k + 2);
     // wValueLength counts words for text values (wType 1), bytes for binary ones
-    const valueBytes = type === 1 ? valueLength * 2 : valueLength;
+    // and a value ends with its node, whatever length it gives
+    const valueBytes = Math.max(0, Math.min(type === 1 ? valueLength * 2 : valueLength, o + length - valueAt));
     return { o, length, type, key, valueAt, valueBytes, childAt: align(valueAt + valueBytes), end: o + length };
   };
   const children = (n: ReturnType<typeof node>) => {
@@ -213,16 +263,19 @@ function versionInfo(data: Uint8Array): VersionInfo {
     strings: {},
     translations: [],
   };
+  let repeated = 0;
   for (const c of children(rootNode)) {
     if (c.key === "StringFileInfo")
       for (const table of children(c)) {
-        const t: Record<string, string> = {};
+        // a repeated table adds to the first; of a repeated key the last value is kept
+        const t: Record<string, string> = Object.hasOwn(info.strings, table.key) ? info.strings[table.key]! : {};
         for (const v of children(table)) {
           let text = utf16.decode(data.subarray(v.valueAt, v.valueAt + v.valueBytes));
           text = text.replace(/\0+$/, "");
-          t[v.key] = text;
+          if (Object.hasOwn(t, v.key) && t[v.key] !== text) repeated++;
+          setOwn(t, v.key, text);
         }
-        info.strings[table.key] = t;
+        setOwn(info.strings, table.key, t);
       }
     else if (c.key === "VarFileInfo")
       for (const v of children(c))
@@ -235,5 +288,7 @@ function versionInfo(data: Uint8Array): VersionInfo {
                 .padStart(4, "0")}`,
             );
   }
+  if (repeated)
+    notes.push(`${repeated} version strings repeat a key with another value; the last value of each is given`);
   return info;
 }

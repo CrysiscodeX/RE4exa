@@ -3,7 +3,8 @@
 // table, which keeps every function's name and entry address even when the symbol table is
 // stripped (-ldflags=-s). Checked against Go's own debug/buildinfo and debug/gosym
 // (scripts/oracle-go, bench/oracle/go.json).
-import { addressToOffset, type LayoutSlice } from "./layout.ts";
+import { type LayoutSlice, offsetFinder } from "./layout.ts";
+import { NAME_CAP, Names } from "./limits.ts";
 
 export interface GoModule {
   path: string;
@@ -26,7 +27,6 @@ export interface GoFunc {
 }
 
 const MAGIC = Buffer.from("\xff Go buildinf:", "latin1");
-const utf8 = new TextDecoder("utf-8");
 
 function uvarint(b: Uint8Array, o: number): { v: number; n: number } {
   let v = 0;
@@ -71,9 +71,27 @@ function parseModinfo(text: string): Omit<GoBuildInfo, "goVersion"> {
   return out;
 }
 
-/** The build information, or null when the file has none (not a Go binary, or Go before 1.13). */
-export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null): GoBuildInfo | null {
+/** Longest module text read, in bytes. */
+const MODINFO_CAP = 1024 * 1024;
+
+/** The build information, or null when the file has none (not a Go binary, or Go before 1.13).
+ * `unread` gets a note when the module text is cut. */
+export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string[] = []): GoBuildInfo | null {
   const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+  // a file can hold any number of false headers: what each names is decoded only once it starts as a
+  // Go version does
+  const versionAt = (o: number, length: number): string | null => {
+    if (length > NAME_CAP || !/^(go|devel)/.test(buf.toString("latin1", o, o + Math.min(length, 5)))) return null;
+    return buf.toString("utf8", o, o + length);
+  };
+  const module = (o: number, length: number) => {
+    const n = Math.min(length, MODINFO_CAP, Math.max(0, b.length - o));
+    if (n < length) unread.push(`the module information is ${length} bytes; the first ${n} were read`);
+    const text = new TextDecoder().decode(b.subarray(o, o + n));
+    // the text is wrapped in 16-byte sentinels
+    return parseModinfo(text.length >= 33 && text[text.length - 17] === "\n" ? text.slice(16, -16) : text);
+  };
+  let offsetOf: ((addr: bigint) => number | null) | null = null;
   // the header is 16-byte aligned in its section; search the whole file, as the loader may place
   // the section anywhere, and take the first header whose version string reads
   for (let at = buf.indexOf(MAGIC); at >= 0; at = buf.indexOf(MAGIC, at + 1)) {
@@ -85,33 +103,28 @@ export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null): GoBuildInfo |
         // Go 1.18+: the version and the module text follow inline, each with a varint length
         const v = uvarint(b, at + 32);
         const vs = at + 32 + v.n;
-        const goVersion = new TextDecoder().decode(b.subarray(vs, vs + v.v));
+        const goVersion = versionAt(vs, v.v);
+        if (goVersion === null) continue;
         const m = uvarint(b, vs + v.v);
-        const ms = vs + v.v + m.n;
-        let mod = new TextDecoder().decode(b.subarray(ms, ms + m.v));
-        // the module text is wrapped in 16-byte sentinels
-        if (mod.length >= 33 && mod[mod.length - 17] === "\n") mod = mod.slice(16, -16);
-        if (!goVersion.startsWith("go") && !goVersion.startsWith("devel")) continue;
-        return { goVersion, ...parseModinfo(mod) };
+        return { goVersion, ...module(vs + v.v + m.n, m.v) };
       }
       // Go 1.13-1.17: pointers to two Go string headers (data pointer, length)
       if (!s || (ptrSize !== 4 && ptrSize !== 8)) continue;
       const big = (flags & 1) !== 0;
       const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
       const ptr = (o: number) => (ptrSize === 8 ? d.getBigUint64(o, !big) : BigInt(d.getUint32(o, !big)));
-      const str = (hdrAddr: bigint): string | null => {
-        const ho = addressToOffset(s, hdrAddr).offset;
+      offsetOf ??= offsetFinder(s);
+      const str = (hdrAddr: bigint): { at: number; length: number } | null => {
+        const ho = offsetOf!(hdrAddr);
         if (ho === null) return null;
-        const dataAddr = ptr(ho);
-        const len = Number(ptr(ho + ptrSize));
-        const dofs = addressToOffset(s, dataAddr).offset;
-        return dofs === null || len > 1 << 20 ? null : new TextDecoder().decode(b.subarray(dofs, dofs + len));
+        const data = offsetOf!(ptr(ho));
+        return data === null ? null : { at: data, length: Number(ptr(ho + ptrSize)) };
       };
-      const goVersion = str(ptr(at + 16));
-      let mod = str(ptr(at + 16 + ptrSize)) ?? "";
+      const v = str(ptr(at + 16));
+      const goVersion = v && versionAt(v.at, v.length);
       if (!goVersion) continue;
-      if (mod.length >= 33 && mod[mod.length - 17] === "\n") mod = mod.slice(16, -16);
-      return { goVersion, ...parseModinfo(mod) };
+      const m = str(ptr(at + 16 + ptrSize));
+      return { goVersion, ...(m ? module(m.at, m.length) : parseModinfo("")) };
     } catch {
       // a false match of the magic: keep looking
     }
@@ -135,7 +148,10 @@ function findPclntab(b: Uint8Array, s: LayoutSlice): number | null {
 }
 
 /** Every function in the pclntab (Go 1.16+), in table order. */
-export function goFunctions(b: Uint8Array, s: LayoutSlice): { funcs: GoFunc[]; version: string } | null {
+export function goFunctions(
+  b: Uint8Array,
+  s: LayoutSlice,
+): { funcs: GoFunc[]; version: string; unread: string[] } | null {
   const at = findPclntab(b, s);
   if (at === null) return null;
   const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -157,9 +173,14 @@ export function goFunctions(b: Uint8Array, s: LayoutSlice): { funcs: GoFunc[]; v
   if (nfunc > 4_000_000 || functab >= b.length || funcname >= b.length) return null;
   const funcs: GoFunc[] = [];
   const entSize = v118 ? 8 : 2 * ptrSize;
+  const unread: string[] = [];
+  const names = new Names(b);
   for (let i = 0; i < nfunc; i++) {
     const e = functab + i * entSize;
-    if (e + entSize > b.length) break;
+    if (e + entSize > b.length) {
+      unread.push(`${nfunc - i} functions of the pclntab lie past the end of the file`);
+      break;
+    }
     const entry = v118
       ? textStart + BigInt(d.getUint32(e, true))
       : BigInt(ptrSize === 8 ? d.getBigUint64(e, true) : d.getUint32(e, true));
@@ -172,10 +193,11 @@ export function goFunctions(b: Uint8Array, s: LayoutSlice): { funcs: GoFunc[]; v
     // the _func record: entry (u32 offset in 1.18+, uintptr before), then nameOff (i32)
     const nameOff = d.getInt32(fo + (v118 ? 4 : ptrSize), true);
     // names are UTF-8 (Go writes "·" in some generated names)
-    const start = funcname + nameOff;
-    let end = start;
-    while (end < b.length && b[end] !== 0 && end - start < 4096) end++;
-    funcs.push({ name: utf8.decode(b.subarray(start, end)), entry: `0x${entry.toString(16)}` });
+    funcs.push({ name: names.at(funcname + nameOff), entry: `0x${entry.toString(16)}` });
   }
-  return { funcs, version: magic === 0xfffffff1 ? "1.20+" : magic === 0xfffffff0 ? "1.18-1.19" : "1.16-1.17" };
+  return {
+    funcs,
+    version: magic === 0xfffffff1 ? "1.20+" : magic === 0xfffffff0 ? "1.18-1.19" : "1.16-1.17",
+    unread: [...unread, ...names.notes()],
+  };
 }

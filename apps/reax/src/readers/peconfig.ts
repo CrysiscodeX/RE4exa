@@ -2,6 +2,8 @@
 // Flow Guard tables, guard flags, enclave and volatile-metadata pointers) and the header
 // mitigation bits (ASLR, DEP, high-entropy VA, integrity checking). Checked against
 // llvm-readobj --coff-load-config and --file-headers (bench/corpus/loadconfig.facts.json).
+import { CoreError } from "@re4exa/core/errors";
+import "../errors.ts";
 import type { LayoutSlice } from "./layout.ts";
 
 export interface LoadConfig {
@@ -125,8 +127,13 @@ export function peSecurity(b: Uint8Array, s: LayoutSlice): PeSecurity {
   const pe = d.getUint32(0x3c, true);
   const opt = pe + 24;
   const plus = d.getUint16(opt, true) === 0x20b;
-  const dllBits = d.getUint16(opt + 70, true);
   const dirs = opt + (plus ? 112 : 96);
+  if (dirs > b.length)
+    throw new CoreError("bad_request", {
+      field: "path",
+      why: "its tables cannot be read: the optional header runs past the end of the file",
+    });
+  const dllBits = d.getUint16(opt + 70, true);
   const base = BigInt(s.imageBase ?? "0x0");
   const off = (rva: number): number | null => {
     for (const x of s.sections) {
@@ -150,14 +157,20 @@ export function peSecurity(b: Uint8Array, s: LayoutSlice): PeSecurity {
   const out: PeSecurity = { mitigations, loadConfig: null, notes };
   const nDirs = d.getUint32(opt + (plus ? 108 : 92), true);
   if (nDirs <= 10) return out;
+  if (dirs + 88 > b.length) {
+    notes.push("the data directories run past the end of the file; the load configuration could not be read");
+    return out;
+  }
   const rva = d.getUint32(dirs + 80, true);
   const dirSize = d.getUint32(dirs + 84, true);
-  if (!rva || !dirSize) return out;
-  const o = off(rva);
+  if (!dirSize) return out;
+  const o = rva ? off(rva) : null;
   if (o === null || o + 4 > b.length) {
     notes.push("the load configuration directory maps to no bytes in the file");
     return out;
   }
+  if (o + d.getUint32(o, true) > b.length)
+    notes.push("the load configuration runs past the end of the file; its fields there could not be read");
   // the structure's own Size is what the linker wrote; the directory's size is the same in practice
   const size = Math.min(d.getUint32(o, true), b.length - o);
   const pw = plus ? 8 : 4;

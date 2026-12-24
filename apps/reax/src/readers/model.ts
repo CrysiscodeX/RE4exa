@@ -4,6 +4,7 @@
 // that was itself cross-checked against the gguf package's reader (DECISION-LOG D-10).
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { capNotes, quote, repeatsName, setOwn } from "./limits.ts";
 
 /** Bounds on what a hostile header can make the reader do. */
 export const LIMITS = {
@@ -20,6 +21,8 @@ export const LIMITS = {
   arrayDepth: 4,
   /** The safetensors specification caps its JSON header at 100 MB; this is smaller. */
   safetensorsHeader: 64 * 1024 * 1024,
+  /** Most dimensions of a safetensors tensor. */
+  safetensorsDims: 64,
 };
 
 export interface Source {
@@ -73,7 +76,7 @@ export interface ModelInfo {
   dataOffset: number;
   metadata: { key: string; type: string; value: GgufValue }[];
   tensors: Tensor[];
-  /** Product of every tensor's dimensions, as a decimal string. */
+  /** The elements of every tensor in `tensors`, as a decimal string; "0" when the table is cut. */
   parameters: string;
   /** Tensor count by element type. */
   types: Record<string, number>;
@@ -202,7 +205,7 @@ function ggufString(c: Cursor, cap: number, notes: string[], what: string): stri
   // a long value: skip it, keep its head
   const head = c.take(cap);
   c.skip(n - cap);
-  notes.push(`${what}: value cut at ${cap} of ${n} bytes`);
+  notes.push(`${quote(what)}: value cut at ${cap} of ${n} bytes`);
   return new TextDecoder("utf-8").decode(head);
 }
 
@@ -296,7 +299,7 @@ export function ggufInfo(src: Source): ModelInfo {
       if (keyLen > LIMITS.keyBytes) throw new Error(`a key of ${keyLen} bytes`);
       const key = new TextDecoder("utf-8").decode(c.take(keyLen));
       const type = c.u32();
-      if (type > 12) throw new Error(`key ${key}: unknown value type ${type}`);
+      if (type > 12) throw new Error(`key ${quote(key)}: unknown value type ${type}`);
       info.metadata.push({ key, type: VALUE_TYPES[type]!, value: ggufValue(c, type, info.notes, key, 0) });
     }
     if (kvCount > LIMITS.metadataKeys) {
@@ -314,7 +317,7 @@ export function ggufInfo(src: Source): ModelInfo {
       if (nameLen > LIMITS.keyBytes) throw new Error(`a tensor name of ${nameLen} bytes`);
       const name = new TextDecoder("utf-8").decode(c.take(nameLen));
       const nd = c.u32();
-      if (nd > LIMITS.dims) throw new Error(`tensor ${name}: ${nd} dimensions`);
+      if (nd > LIMITS.dims) throw new Error(`tensor ${quote(name)}: ${nd} dimensions`);
       const dims: number[] = [];
       for (let d = 0; d < nd; d++) dims.push(c.u64());
       const t = c.u32();
@@ -326,7 +329,9 @@ export function ggufInfo(src: Source): ModelInfo {
       let bytes: number | null = null;
       if (g && elements % BigInt(g[1]) === 0n) bytes = Number((elements / BigInt(g[1])) * BigInt(g[2]));
       else if (g)
-        info.problems.push(`tensor ${name}: ${elements} elements is not a multiple of ${g[0]}'s block of ${g[1]}`);
+        info.problems.push(
+          `tensor ${quote(name)}: ${elements} elements is not a multiple of ${g[0]}'s block of ${g[1]}`,
+        );
       const type = g ? g[0] : `unknown(${t})`;
       info.types[type] = (info.types[type] ?? 0) + 1;
       info.tensors.push({ name, type, dims, offset, bytes });
@@ -336,13 +341,15 @@ export function ggufInfo(src: Source): ModelInfo {
     const bad = info.tensors.filter((t) => t.bytes !== null && info.dataOffset + t.offset + t.bytes > src.size);
     if (bad.length)
       info.problems.push(
-        `${bad.length} tensors extend past the end of the file (the first is ${bad[0]!.name}): the file is cut short`,
+        `${bad.length} tensors extend past the end of the file (the first is ${quote(bad[0]!.name)}): the file is cut short`,
       );
     const unaligned = info.tensors.filter((t) => t.offset % info.alignment! !== 0);
     if (unaligned.length) info.problems.push(`${unaligned.length} tensors are not at a multiple of ${info.alignment}`);
   } catch (e) {
     info.notes.push(`GGUF header: ${(e as Error).message}; what follows was not read`);
   }
+  info.notes = capNotes(info.notes);
+  info.problems = capNotes(info.problems);
   return info;
 }
 
@@ -363,6 +370,9 @@ const ST_BYTES: Record<string, number> = {
   I64: 8,
   U64: 8,
 };
+
+/** A list of whole numbers from 0 up, each exact as a JavaScript number. */
+const wholes = (x: unknown): x is number[] => Array.isArray(x) && x.every((n) => Number.isSafeInteger(n) && n >= 0);
 
 export function safetensorsInfo(src: Source): ModelInfo {
   const info: ModelInfo = {
@@ -386,18 +396,34 @@ export function safetensorsInfo(src: Source): ModelInfo {
       throw new Error(`a header of ${len} bytes (limit ${LIMITS.safetensorsHeader}, file ${src.size})`);
     const n = Number(len);
     info.dataOffset = 8 + n;
-    const json = JSON.parse(new TextDecoder("utf-8").decode(src.read(8, n))) as Record<string, unknown>;
+    const text = new TextDecoder("utf-8").decode(src.read(8, n));
+    const json = JSON.parse(text) as Record<string, unknown>;
+    if (repeatsName(text, json))
+      info.notes.push("the header gives a name more than once in one object; what is shown is the last entry of each");
     const meta = json.__metadata__;
     if (meta && typeof meta === "object")
       for (const [key, value] of Object.entries(meta as Record<string, unknown>))
         info.metadata.push({ key, type: typeof value === "string" ? "string" : "other", value: String(value) });
     let params = 0n;
+    let unread = 0;
     const dataSize = src.size - info.dataOffset;
     for (const [name, raw] of Object.entries(json)) {
       if (name === "__metadata__") continue;
-      const t = raw as { dtype?: string; shape?: number[]; data_offsets?: number[] };
-      if (!t || typeof t.dtype !== "string" || !Array.isArray(t.shape) || !Array.isArray(t.data_offsets)) {
-        info.problems.push(`tensor ${name}: not a dtype, shape and data_offsets`);
+      const t = raw as { dtype?: unknown; shape?: unknown; data_offsets?: unknown } | null;
+      if (
+        !t ||
+        typeof t.dtype !== "string" ||
+        !wholes(t.shape) ||
+        !wholes(t.data_offsets) ||
+        t.data_offsets.length !== 2
+      ) {
+        info.problems.push(`tensor ${quote(name)}: not a dtype, a shape of whole numbers and two data_offsets`);
+        unread++;
+        continue;
+      }
+      if (t.shape.length > LIMITS.safetensorsDims) {
+        info.problems.push(`tensor ${quote(name)}: ${t.shape.length} dimensions (limit ${LIMITS.safetensorsDims})`);
+        unread++;
         continue;
       }
       if (info.tensors.length >= LIMITS.tensors) {
@@ -408,20 +434,25 @@ export function safetensorsInfo(src: Source): ModelInfo {
       let elements = 1n;
       for (const d of t.shape) elements *= BigInt(d);
       params += elements;
-      const width = ST_BYTES[t.dtype];
+      const width = Object.hasOwn(ST_BYTES, t.dtype) ? ST_BYTES[t.dtype] : undefined;
       if (width !== undefined && Number(elements) * width !== end - start)
-        info.problems.push(`tensor ${name}: ${elements} ${t.dtype} elements do not fill its ${end - start} bytes`);
-      if (width === undefined) info.problems.push(`tensor ${name}: unknown dtype ${t.dtype}`);
+        info.problems.push(
+          `tensor ${quote(name)}: ${elements} ${t.dtype} elements do not fill its ${end - start} bytes`,
+        );
+      if (width === undefined) info.problems.push(`tensor ${quote(name)}: unknown dtype ${t.dtype}`);
       if (!(end >= start) || end > dataSize)
-        info.problems.push(`tensor ${name}: bytes ${start} to ${end} lie outside the data`);
-      info.types[t.dtype] = (info.types[t.dtype] ?? 0) + 1;
+        info.problems.push(`tensor ${quote(name)}: bytes ${start} to ${end} lie outside the data`);
+      setOwn(info.types, t.dtype, (Object.hasOwn(info.types, t.dtype) ? info.types[t.dtype]! : 0) + 1);
       info.tensors.push({ name, type: t.dtype, dims: t.shape, offset: start, bytes: end - start });
     }
+    if (unread)
+      info.notes.push(`tensors not read (see problems), and not counted in tensorCount or parameters: ${unread}`);
     info.tensors.sort((a, b) => a.offset - b.offset);
     info.tensorCount = info.tensors.length;
     info.parameters = params.toString();
   } catch (e) {
     info.notes.push(`safetensors header: ${(e as Error).message}`);
   }
+  info.problems = capNotes(info.problems);
   return info;
 }

@@ -43,13 +43,13 @@ export const REAX_FAILURE_MODES = defineFailureModes({
   },
   result_too_large: {
     retryable: false,
-    message: "The result is larger than the response budget and this operation cannot page it",
-    fix: "Narrow the request (a smaller range or a filter), or raise the budget in configuration",
+    message: "The result is larger than the response budget, and shortening its page (if it has one) is not enough",
+    fix: "Ask for less, with the arguments this operation takes: a smaller limit (then offset for the next page) or length, or a filter (search, query, kind, defined or arch). They cannot shrink the part of a result that does not page. If that is what is too large, use another operation: read.bytes from the start of the file instead of inventory.model; inventory.overview, which names the high-entropy sections, instead of read.entropy; inventory.symbols, which pages, or read.address for one address instead of inventory.segments",
   },
   operation_unknown: {
     retryable: false,
     message: "There is no operation with this name",
-    fix: "List the operations with `session describe`, or see docs/operations.md",
+    fix: "List the operations with `reax op --list`, or see docs/operations.md",
   },
   sandbox_unavailable: {
     retryable: false,

@@ -355,7 +355,7 @@ export const searchBytesOp: Operation = {
   },
   effect: "read",
   cost: "medium",
-  untrusted: false,
+  untrusted: true, // the file's name: behind a symlink the target chose, it is the target's text
   platforms: [...ALL],
   examples: [
     {

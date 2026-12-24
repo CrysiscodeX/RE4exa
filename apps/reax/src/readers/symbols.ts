@@ -8,7 +8,8 @@
 //   undefined symbol (two-level namespace), and LC_FUNCTION_STARTS;
 // - WebAssembly: imports, exports, the "name" section and the code section's function bodies.
 // Checked against llvm-nm, llvm-readobj and llvm-dwarfdump (bench/oracle/symbols.json).
-import { type LayoutSlice, layout } from "./layout.ts";
+import { fatSlices, type LayoutSlice, layout, rangeFinder, rvaToOffset } from "./layout.ts";
+import { capNotes, Names, quote } from "./limits.ts";
 
 export interface Sym {
   name: string;
@@ -43,6 +44,12 @@ export interface SymbolSlice {
   arch: string;
   symbols: Sym[];
   procedures: Procedure[];
+  /** What the file declares and this reader did not read, or could not read whole. The one rule for
+   * coverage: anything here makes a result over the slice partial. */
+  unread: string[];
+  /** PE: the part of `unread` that concerns imports and exports. */
+  linkage?: string[];
+  /** Facts about the file or the values (stripped, what an address means). Coverage stays complete. */
   notes: string[];
 }
 
@@ -52,8 +59,10 @@ class R {
   readonly b: Uint8Array;
   readonly dv: DataView;
   readonly le: boolean;
+  readonly names: Names;
   constructor(b: Uint8Array, le: boolean) {
     this.b = b;
+    this.names = new Names(b);
     this.le = le;
     this.dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   }
@@ -76,9 +85,7 @@ class R {
     return this.dv.getBigUint64(o, this.le);
   }
   cstr(o: number, end = this.b.length): string {
-    let e = o;
-    while (e < end && e < this.b.length && this.b[e] !== 0) e++;
-    return new TextDecoder("utf-8").decode(this.b.subarray(o, e));
+    return this.names.at(o, end);
   }
 }
 
@@ -134,7 +141,7 @@ function sectionFinder(s: LayoutSlice) {
   const secs = s.sections
     .filter((x) => x.addr !== null && x.size > 0)
     .map((x) => ({ name: x.name, start: BigInt(x.addr!), end: BigInt(x.addr!) + BigInt(x.size) }));
-  return (a: bigint) => secs.find((x) => a >= x.start && a < x.end) ?? null;
+  return rangeFinder<bigint, (typeof secs)[number]>(secs);
 }
 
 // ------------------------------------------------------------------------------------------- ELF
@@ -158,51 +165,45 @@ interface ElfSec {
   entsize: number;
 }
 
-function elfSections(r: R, is64: boolean): ElfSec[] {
+/** The section headers; the names are the layout's, whose sections have the same indices. */
+function elfSections(r: R, is64: boolean, s: LayoutSlice): ElfSec[] {
   const word = (o: number) => (is64 ? r.u64(o) : BigInt(r.u32(o)));
   const shoff = Number(word(is64 ? 40 : 32));
   const shentsize = r.u16(is64 ? 58 : 46);
-  let shnum = r.u16(is64 ? 60 : 48);
-  let shstrndx = r.u16(is64 ? 62 : 50);
-  if (!shoff || !r.ok(shoff, is64 ? 64 : 40)) return [];
-  if (shnum === 0) shnum = Number(word(shoff + (is64 ? 32 : 20)));
-  if (shstrndx === 0xffff) shstrndx = r.u32(shoff + (is64 ? 40 : 24));
-  const raw: (ElfSec & { nameOff: number })[] = [];
-  for (let i = 0; i < Math.min(shnum, 65_536); i++) {
+  return s.sections.map(({ name }, i) => {
     const o = shoff + i * shentsize;
-    if (!r.ok(o, is64 ? 64 : 40)) break;
-    raw.push({
-      nameOff: r.u32(o),
-      name: "",
+    return {
+      name,
       type: r.u32(o + 4),
       addr: word(o + (is64 ? 16 : 12)),
       offset: Number(word(o + (is64 ? 24 : 16))),
       size: Number(word(o + (is64 ? 32 : 20))),
       link: r.u32(o + (is64 ? 40 : 24)),
       entsize: Number(word(o + (is64 ? 56 : 36))),
-    });
-  }
-  const str = raw[shstrndx];
-  for (const s of raw) if (str && s.nameOff < str.size) s.name = r.cstr(str.offset + s.nameOff, str.offset + str.size);
-  return raw;
+    };
+  });
 }
 
-/** GNU symbol versions for .dynsym: index -> [name, hidden]. */
-function elfVersions(r: R, secs: ElfSec[], dynsymCount: number): ([string, boolean] | null)[] {
+/** Most records read from the version tables, whose links can point at each other. */
+const VERSION_CAP = 100_000;
+
+/** GNU symbol versions for .dynsym: the [name, hidden] of a symbol index, null when it has none, or
+ * undefined when it names a version that could not be read. */
+function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | null | undefined {
   const versym = secs.find((s) => s.type === 0x6fffffff);
-  if (!versym) return [];
+  if (!versym) return () => null;
   const names = new Map<number, string>();
+  let room = VERSION_CAP;
   for (const s of secs) {
     const strtab = secs[s.link];
     if (!strtab) continue;
     const str = (o: number) => r.cstr(strtab.offset + o, strtab.offset + strtab.size);
     if (s.type === 0x6ffffffe) {
       // verneed: what this file needs from each library
-      let o = s.offset;
-      for (let i = 0; i < 4096 && r.ok(o, 16); i++) {
+      for (let o = s.offset; r.ok(o, 16) && room-- > 0; ) {
         const cnt = r.u16(o + 2);
         let a = o + r.u32(o + 8);
-        for (let k = 0; k < cnt && r.ok(a, 16); k++) {
+        for (let k = 0; k < cnt && r.ok(a, 16) && room-- > 0; k++) {
           names.set(r.u16(a + 6) & 0x7fff, str(r.u32(a + 8)));
           const next = r.u32(a + 12);
           if (!next) break;
@@ -214,8 +215,7 @@ function elfVersions(r: R, secs: ElfSec[], dynsymCount: number): ([string, boole
       }
     } else if (s.type === 0x6ffffffd) {
       // verdef: the versions this file defines
-      let o = s.offset;
-      for (let i = 0; i < 4096 && r.ok(o, 20); i++) {
+      for (let o = s.offset; r.ok(o, 20) && room-- > 0; ) {
         const flags = r.u16(o + 2);
         const ndx = r.u16(o + 4);
         const aux = o + r.u32(o + 12);
@@ -226,38 +226,45 @@ function elfVersions(r: R, secs: ElfSec[], dynsymCount: number): ([string, boole
       }
     }
   }
-  const out: ([string, boolean] | null)[] = [];
-  for (let i = 0; i < dynsymCount; i++) {
+  return (i) => {
     const o = versym.offset + i * 2;
-    if (!r.ok(o, 2)) break;
+    if (!r.ok(o, 2)) return undefined;
     const v = r.u16(o);
-    const idx = v & 0x7fff;
-    out.push(idx >= 2 && names.has(idx) ? [names.get(idx)!, (v & 0x8000) !== 0] : null);
-  }
-  return out;
+    const idx = v & 0x7fff; // 0 and 1 are the reserved local and global versions: no name
+    if (idx < 2) return null;
+    const name = names.get(idx);
+    return name === undefined ? undefined : [name, (v & 0x8000) !== 0];
+  };
 }
 
 function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const is64 = b[4] === 2;
   const r = new R(b, b[5] !== 2);
+  const unread = [...s.notes];
   const notes: string[] = [];
-  const secs = elfSections(r, is64);
+  const secs = elfSections(r, is64, s);
+  const versionOf = elfVersions(r, secs);
+  // tables that do not overlap hold no more entries than the file has room for
+  let room = Math.floor(b.length / (is64 ? 24 : 16));
   const symbols: Sym[] = [];
   for (const tab of secs.filter((x) => x.type === 2 || x.type === 11)) {
     const strtab = secs[tab.link];
     const ent = is64 ? 24 : 16;
+    const table = quote(tab.name) || "a symbol table";
     if (!strtab || tab.entsize < ent) {
-      notes.push(`${tab.name || "a symbol table"} has no string table or a short entry size`);
+      unread.push(`${table} has no string table or a short entry size`);
       continue;
     }
     const count = Math.floor(tab.size / tab.entsize);
-    const versions = tab.type === 11 ? elfVersions(r, secs, count) : [];
+    let noName = 0;
+    let noVersion = 0;
     for (let i = 1; i < count; i++) {
       const o = tab.offset + i * tab.entsize;
       if (!r.ok(o, ent)) {
-        notes.push(`${tab.name} is cut after ${i} of ${count} entries`);
+        unread.push(`${table} is cut after ${i} of ${count} entries`);
         break;
       }
+      if (room-- <= 0) break;
       const nameOff = r.u32(o);
       const info = is64 ? r.u8(o + 4) : r.u8(o + 12);
       const shndx = is64 ? r.u16(o + 6) : r.u16(o + 14);
@@ -266,7 +273,9 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       const type = info & 0xf;
       const bind = info >> 4;
       const defined = shndx !== 0;
-      const v = versions[i] ?? null;
+      const v = tab.type === 11 ? versionOf(i) : null;
+      if (v === undefined) noVersion++;
+      if (nameOff !== 0 && (nameOff >= strtab.size || !r.ok(strtab.offset + nameOff, 1))) noName++;
       symbols.push({
         name: nameOff < strtab.size ? r.cstr(strtab.offset + nameOff, strtab.offset + strtab.size) : "",
         addr: defined ? hex(value) : null,
@@ -288,24 +297,43 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
         library: null,
       });
     }
+    if (noVersion) unread.push(`${noVersion} symbol versions of ${table} could not be read`);
+    if (noName) unread.push(`${noName} names of ${table} lie outside its string table or the file`);
   }
-  if (!secs.some((x) => x.type === 2)) notes.push("no .symtab (stripped): only dynamic symbols and unwind ranges");
+  if (room < 0) unread.push("the symbol tables overlap; the entries past the file's own size were not read");
+  // a debug-only file keeps the headers of these tables without their bytes (SHT_NOBITS)
+  for (const x of secs)
+    if (x.type === 8 && x.size > 0 && [".symtab", ".dynsym", ".eh_frame"].includes(x.name))
+      unread.push(`${x.name} has no bytes in this file`);
+  if (!s.notes.length && !secs.some((x) => x.type === 2 || x.name === ".symtab"))
+    notes.push("no .symtab (stripped): only dynamic symbols and unwind ranges");
   const procs: Parameters<typeof mergeProcedures>[0] = symbols
     .filter((x) => x.kind === "function" && x.defined && x.addr !== null && x.addr !== "0x0")
     .map((x) => ({ addr: BigInt(x.addr!), size: x.size, name: x.name, source: x.source, section: x.section }));
   const eh = secs.find((x) => x.name === ".eh_frame" && x.type !== 8);
   if (eh) {
     try {
-      for (const f of ehFrame(r, eh, is64)) procs.push({ addr: f.start, size: f.size, name: null, source: "eh_frame" });
+      const { fdes, bad } = ehFrame(r, eh, is64);
+      for (const f of fdes) procs.push({ addr: f.start, size: f.size, name: null, source: "eh_frame" });
+      if (bad) unread.push(`${bad} entries of .eh_frame give a range outside the address space and were not read`);
     } catch (e) {
-      notes.push(`.eh_frame could not be read to its end: ${(e as Error).message}`);
+      unread.push(`.eh_frame could not be read to its end: ${(e as Error).message}`);
     }
   }
-  return { arch: s.arch, symbols, procedures: mergeProcedures(procs, sectionFinder(s)), notes };
+  return {
+    arch: s.arch,
+    symbols,
+    procedures: mergeProcedures(procs, sectionFinder(s)),
+    unread: capNotes([...unread, ...r.names.notes()]),
+    notes,
+  };
 }
 
-/** Each FDE's [start, size) in .eh_frame (the pointer encodings its CIE names). */
-function ehFrame(r: R, sec: ElfSec, is64: boolean): { start: bigint; size: number }[] {
+/** Each FDE's [start, size) in .eh_frame (the pointer encodings its CIE names), and how many give a
+ * range that no address space of the file's width holds. */
+function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; size: number }[]; bad: number } {
+  const limit = 1n << (is64 ? 64n : 32n);
+  let bad = 0;
   const out: { start: bigint; size: number }[] = [];
   const cieEnc = new Map<number, number>();
   const end = sec.offset + sec.size;
@@ -390,18 +418,24 @@ function ehFrame(r: R, sec: ElfSec, is64: boolean): { start: bigint; size: numbe
       const enc = cieEnc.get(cie) ?? 0x00;
       const start = ptr(body + 4, enc);
       const range = ptr(body + 4 + start.n, enc & 0x0f);
-      out.push({ start: start.v, size: Number(range.v) });
+      if (start.v < 0n || range.v < 0n || start.v + range.v > limit) bad++;
+      else out.push({ start: start.v, size: Number(range.v) });
     }
     o = next;
   }
-  return out;
+  return { fdes: out, bad };
 }
 
 // -------------------------------------------------------------------------------------------- PE
 
+/** Most entries read from a PE's export table, and from all its import tables together. */
+const TABLE_CAP = 1_000_000;
+/** Most DLLs read from each import directory. */
+const DLL_CAP = 4096;
+
 function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const r = new R(b, true);
-  const notes: string[] = [];
+  const unread = [...s.notes];
   const pe = r.u32(0x3c);
   const opt = pe + 24;
   const plus = r.u16(opt) === 0x20b;
@@ -415,25 +449,37 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       : { rva: 0, size: 0 };
   const secs = s.sections.map((x) => ({
     name: x.name,
+    code: x.kind === "code",
     rva: Number(BigInt(x.addr!) - base),
-    vsize: x.size,
-    raw: x.offset ?? 0,
     rawSize: x.fileSize,
+    size: Math.max(x.size, x.fileSize),
   }));
-  const off = (rva: number): number | null => {
-    for (const x of secs)
-      if (rva >= x.rva && rva < x.rva + Math.max(x.vsize, x.rawSize) && rva - x.rva < x.rawSize)
-        return x.raw + (rva - x.rva);
-    return null;
-  };
-  const sectionAt = (rva: number) =>
-    secs.find((x) => rva >= x.rva && rva < x.rva + Math.max(x.vsize, x.rawSize))?.name ?? null;
+  const off = rvaToOffset(s);
+  const sectionAt = rangeFinder(secs.map((x) => ({ ...x, start: x.rva, end: x.rva + x.size })));
   const symbols: Sym[] = [];
   const procs: Parameters<typeof mergeProcedures>[0] = [];
+  /** A name at an RVA, "" when the RVA maps to no bytes in the file (counted, then reported). */
+  let noName = 0;
+  const nameAt = (rva: number, skip = 0): string => {
+    const o = off(rva);
+    if (o !== null && r.ok(o + skip, 1)) return r.cstr(o + skip);
+    noName++;
+    return "";
+  };
+  /** The file offset of a declared directory whose first `need` bytes are in the file, else null. */
+  const start = (d: { rva: number; size: number }, what: string, need: number): number | null => {
+    if (!d.rva && !d.size) return null; // not declared
+    const o = d.rva ? off(d.rva) : null;
+    if (o !== null && r.ok(o, need)) return o;
+    unread.push(
+      `the ${what} (${d.size} bytes at RVA ${hex(d.rva)}) maps to no section's bytes in the file and could not be read`,
+    );
+    return null;
+  };
   // exports
   const ex = dir(0);
-  const eo = ex.rva ? off(ex.rva) : null;
-  if (eo !== null && r.ok(eo, 40)) {
+  const eo = start(ex, "export directory", 40);
+  if (eo !== null) {
     const ordBase = r.u32(eo + 16);
     const nfun = r.u32(eo + 20);
     const nnames = r.u32(eo + 24);
@@ -441,22 +487,23 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
     const names = off(r.u32(eo + 32));
     const ords = off(r.u32(eo + 36));
     const named = new Map<number, string>();
+    let i = 0;
     if (names !== null && ords !== null)
-      for (let i = 0; i < Math.min(nnames, 1_000_000); i++) {
+      for (; i < Math.min(nnames, TABLE_CAP); i++) {
         if (!r.ok(names + i * 4, 4) || !r.ok(ords + i * 2, 2)) break;
-        const no = off(r.u32(names + i * 4));
-        if (no !== null) named.set(r.u16(ords + i * 2), r.cstr(no));
+        const name = nameAt(r.u32(names + i * 4));
+        if (name) named.set(r.u16(ords + i * 2), name);
       }
+    if (i < nnames) unread.push(`${nnames - i} of ${nnames} export names could not be read`);
+    i = 0;
     if (funs !== null)
-      for (let i = 0; i < Math.min(nfun, 1_000_000); i++) {
+      for (; i < Math.min(nfun, TABLE_CAP); i++) {
         if (!r.ok(funs + i * 4, 4)) break;
         const rva = r.u32(funs + i * 4);
         if (rva === 0) continue;
         const forwarded = rva >= ex.rva && rva < ex.rva + ex.size;
-        const fo = forwarded ? off(rva) : null;
         const sec = sectionAt(rva);
-        const code = secs.find((x) => x.name === sec);
-        const isCode = s.sections.find((x) => x.name === sec)?.kind === "code";
+        const isCode = sec?.code === true;
         symbols.push({
           name: named.get(i) ?? `#${ordBase + i}`,
           addr: forwarded ? null : hex(base + BigInt(rva)),
@@ -464,110 +511,102 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
           kind: forwarded ? "other" : isCode ? "function" : "object",
           bind: "global",
           defined: !forwarded,
-          section: forwarded ? null : sec,
+          section: forwarded ? null : (sec?.name ?? null),
           source: "export",
           version: null,
           versionHidden: false,
-          library: forwarded && fo !== null ? r.cstr(fo) : null,
+          library: forwarded ? nameAt(rva) || null : null,
         });
-        if (!forwarded && isCode && code)
+        if (!forwarded && isCode)
           procs.push({ addr: base + BigInt(rva), size: null, name: named.get(i) ?? null, source: "export" });
       }
+    if (i < nfun) unread.push(`${nfun - i} of ${nfun} exports could not be read`);
   }
-  // imports: each function's slot in the import address table
+  // imports: the functions each DLL's name table lists. The cap is on entries over every table, so
+  // descriptors that share one table cannot multiply the work.
   const ptrSize = plus ? 8 : 4;
-  const im = dir(1);
-  let io = im.rva ? off(im.rva) : null;
-  for (let d = 0; io !== null && d < 4096 && r.ok(io, 20); d++, io += 20) {
-    const ilt = r.u32(io);
-    const nameRva = r.u32(io + 12);
-    const iat = r.u32(io + 16);
-    if (!ilt && !nameRva && !iat) break;
-    const no = off(nameRva);
-    const dll = no !== null ? r.cstr(no) : "";
-    const lookup = off(ilt || iat);
-    if (lookup === null) continue;
-    for (let i = 0; i < 1_000_000; i++) {
-      const p = lookup + i * ptrSize;
-      if (!r.ok(p, ptrSize)) break;
+  let room = TABLE_CAP;
+  const functions = (rva: number, library: string, source: string, rvaOf: (x: number) => number): boolean => {
+    const at = off(rva);
+    if (at === null) return false;
+    for (let i = 0; ; i++) {
+      const p = at + i * ptrSize;
+      if (!r.ok(p, ptrSize)) return false;
       const e = plus ? r.u64(p) : BigInt(r.u32(p));
-      if (e === 0n) break;
+      if (e === 0n) return true;
+      if (room-- <= 0) return false;
       const byOrdinal = plus ? (e & (1n << 63n)) !== 0n : (e & 0x80000000n) !== 0n;
-      let name: string;
-      if (byOrdinal) name = `#${Number(e & 0xffffn)}`;
-      else {
-        const hn = off(Number(e & 0x7fffffffn));
-        name = hn !== null ? r.cstr(hn + 2) : "";
-      }
       symbols.push({
-        name,
+        name: byOrdinal ? `#${Number(e & 0xffffn)}` : nameAt(rvaOf(Number(e & 0x7fffffffn)), 2),
         addr: null,
         size: null,
         kind: "function",
         bind: "global",
         defined: false,
         section: null,
-        source: "import",
+        source,
         version: null,
         versionHidden: false,
-        library: dll,
+        library,
       });
     }
-  }
+  };
+  /** Walk a descriptor table to its zero descriptor; `one` reads the descriptor at an offset: null
+   * for the zero descriptor, false when its functions could not all be read. */
+  const descriptors = (from: number | null, step: number, what: string, one: (o: number) => boolean | null) => {
+    if (from === null) return;
+    let cut = 0;
+    for (let d = 0; ; d++) {
+      const o = from + d * step;
+      const ok = r.ok(o, step) && d < DLL_CAP ? one(o) : undefined;
+      if (ok === null) break;
+      if (ok === undefined) {
+        unread.push(`the ${what} was read for ${d} DLLs; what follows could not be`);
+        break;
+      }
+      if (!ok) cut++;
+    }
+    if (cut) unread.push(`the ${what}: the functions of ${cut} DLLs could not all be read`);
+  };
+  descriptors(start(dir(1), "import directory", 20), 20, "import directory", (o) => {
+    const ilt = r.u32(o);
+    const nameRva = r.u32(o + 12);
+    const iat = r.u32(o + 16);
+    if (!ilt && !nameRva && !iat) return null;
+    return functions(ilt || iat, nameAt(nameRva), "import", (x) => x);
+  });
   // delay-load imports: 32-byte descriptors; their name table has the same entries as the above
-  const dl = dir(13);
-  let dio = dl.rva ? off(dl.rva) : null;
-  for (let d = 0; dio !== null && d < 4096 && r.ok(dio, 32); d++, dio += 32) {
-    const attrs = r.u32(dio);
-    const nameRva = r.u32(dio + 4);
-    const intRva = r.u32(dio + 16);
-    if (!nameRva && !intRva) break;
+  descriptors(start(dir(13), "delay-load import directory", 32), 32, "delay-load import directory", (o) => {
+    const attrs = r.u32(o);
+    const nameRva = r.u32(o + 4);
+    const intRva = r.u32(o + 16);
+    if (!nameRva && !intRva) return null;
     // version 1 descriptors hold RVAs (attribute bit 0); older ones hold addresses
     const rvaOf = (x: number) => (attrs & 1 ? x : Number(BigInt(x) - base));
-    const no = off(rvaOf(nameRva));
-    const dll = no !== null ? r.cstr(no) : "";
-    const lookup = off(rvaOf(intRva));
-    if (lookup === null) continue;
-    for (let i = 0; i < 1_000_000; i++) {
-      const q = lookup + i * ptrSize;
-      if (!r.ok(q, ptrSize)) break;
-      const e = plus ? r.u64(q) : BigInt(r.u32(q));
-      if (e === 0n) break;
-      const byOrdinal = plus ? (e & (1n << 63n)) !== 0n : (e & 0x80000000n) !== 0n;
-      const hn = byOrdinal ? null : off(rvaOf(Number(e & 0x7fffffffn)));
-      symbols.push({
-        name: byOrdinal ? `#${Number(e & 0xffffn)}` : hn !== null ? r.cstr(hn + 2) : "",
-        addr: null,
-        size: null,
-        kind: "function",
-        bind: "global",
-        defined: false,
-        section: null,
-        source: "delay-import",
-        version: null,
-        versionHidden: false,
-        library: dll,
-      });
-    }
-  }
-  // .pdata (x64 and Itanium-style 12-byte RUNTIME_FUNCTION entries)
+    return functions(rvaOf(intRva), nameAt(rvaOf(nameRva)), "delay-import", rvaOf);
+  });
+  if (noName) unread.push(`${noName} import or export names map to no section's bytes in the file`);
+  const linkage = capNotes([...unread, ...r.names.notes()]);
+  // .pdata (x64: 12-byte RUNTIME_FUNCTION entries)
   const pd = dir(3);
-  const po = pd.rva ? off(pd.rva) : null;
-  if (po !== null && pd.size) {
-    if (machine === 0x8664) {
-      // off(pd.rva) is non-null only when a section holds file bytes at pd.rva, so sec exists
-      const sec = secs.find((x) => pd.rva >= x.rva && pd.rva - x.rva < x.rawSize)!;
+  if (pd.size && machine !== 0x8664)
+    unread.push(`.pdata for machine ${hex(machine)} is not read yet; only exports give procedures`);
+  else if (pd.size) {
+    const po = start(pd, "x64 .pdata directory", 0);
+    // start() is non-null only when a section holds file bytes at pd.rva, so sec exists
+    const sec = secs.find((x) => pd.rva >= x.rva && pd.rva - x.rva < x.rawSize);
+    if (po !== null && sec) {
       const room = Math.max(0, Math.floor((sec.rawSize - (pd.rva - sec.rva)) / 12));
       const listed = Math.floor(pd.size / 12);
       const n = Math.min(listed, room);
       if (listed > n)
-        notes.push(
+        unread.push(
           `the x64 .pdata directory (${listed} entries) runs past its section's bytes in the file; ${n} entries read, the rest could not be`,
         );
       for (let i = 0; i < n; i++) {
         const p = po + i * 12;
         if (!r.ok(p, 12)) {
-          notes.push(`the x64 .pdata table is cut by the end of the file after ${i} of ${n} entries`);
+          unread.push(`the x64 .pdata table is cut by the end of the file after ${i} of ${n} entries`);
           break;
         }
         const begin = r.u32(p);
@@ -575,11 +614,18 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
         if (begin === 0 && end === 0) continue;
         procs.push({ addr: base + BigInt(begin), size: end > begin ? end - begin : null, name: null, source: "pdata" });
       }
-    } else notes.push(`.pdata for machine 0x${machine.toString(16)} is not read yet; only exports give procedures`);
+    }
   }
-  if (!pe || !r.ok(pe, 4)) notes.push("no PE header");
-  notes.push("the COFF symbol table, when present, is not read yet");
-  return { arch: s.arch, symbols, procedures: mergeProcedures(procs, sectionFinder(s)), notes };
+  const coff = r.u32(pe + 16);
+  if (r.u32(pe + 12) && coff) unread.push(`the COFF symbol table (${coff} entries) is not read yet`);
+  return {
+    arch: s.arch,
+    symbols,
+    procedures: mergeProcedures(procs, sectionFinder(s)),
+    unread: capNotes([...unread, ...r.names.notes()]),
+    linkage,
+    notes: [],
+  };
 }
 
 // ---------------------------------------------------------------------------------------- Mach-O
@@ -590,6 +636,7 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
   const le = magic === 0xcefaedfe || magic === 0xcffaedfe;
   const is64 = magic === 0xcffaedfe || magic === 0xfeedfacf;
   const r = new R(b, le);
+  const unread = [...s.notes];
   const notes: string[] = [];
   const ncmds = r.u32(16);
   let o = is64 ? 32 : 28;
@@ -611,10 +658,11 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
   const symbols: Sym[] = [];
   if (symtab) {
     const ent = is64 ? 16 : 12;
+    let noName = 0;
     for (let i = 0; i < symtab.nsyms; i++) {
       const p = symtab.symoff + i * ent;
       if (!r.ok(p, ent)) {
-        notes.push(`the symbol table is cut after ${i} of ${symtab.nsyms} entries`);
+        unread.push(`the symbol table is cut after ${i} of ${symtab.nsyms} entries`);
         break;
       }
       const strx = r.u32(p);
@@ -623,6 +671,7 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
       const desc = r.u16(p + 6);
       const value = is64 ? r.u64(p + 8) : BigInt(r.u32(p + 8));
       if (type & 0xe0) continue; // a debugger (stab) entry
+      if (strx !== 0 && (strx >= symtab.strsize || !r.ok(symtab.stroff + strx, 1))) noName++;
       const t = type & 0x0e;
       const defined = t !== 0x0 || value !== 0n; // N_UNDF with a value is a common symbol
       const sec = t === 0x0e ? sects[sect - 1] : undefined;
@@ -642,6 +691,7 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
         library: !defined && ord > 0 && ord <= dylibs.length ? dylibs[ord - 1]! : null,
       });
     }
+    if (noName) unread.push(`${noName} names of the symbol table lie outside its string table or the file`);
   } else notes.push("no LC_SYMTAB");
   // a procedure lies inside an instruction section: __mh_execute_header names __text as its
   // section but sits at the start of __TEXT, before it
@@ -665,20 +715,29 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
         procs.push({ addr: a, size: null, name: null, source: "function-starts" });
       }
     } catch (e) {
-      notes.push(`LC_FUNCTION_STARTS: ${(e as Error).message}`);
+      unread.push(`LC_FUNCTION_STARTS: ${(e as Error).message}`);
     }
   }
-  return { arch: s.arch, symbols, procedures: mergeProcedures(procs, inText), notes };
+  return {
+    arch: s.arch,
+    symbols,
+    procedures: mergeProcedures(procs, inText),
+    unread: capNotes([...unread, ...r.names.notes()]),
+    notes,
+  };
 }
 
 // ------------------------------------------------------------------------------------------ wasm
 
 function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
-  const notes: string[] = [];
+  const unread = [...s.notes];
   const symbols: Sym[] = [];
+  const text = new Names(b);
+  let end = 0; // of the section being read
   const name = (p: number): { s: string; n: number } => {
-    const l = uleb(b, p);
-    return { s: new TextDecoder("utf-8").decode(b.subarray(p + l.n, p + l.n + l.v)), n: l.n + l.v };
+    const l = uleb(b, p, end);
+    if (p + l.n + l.v > end) throw new Error("a name runs past its table");
+    return { s: text.slice(p + l.n, l.v), n: l.n + l.v };
   };
   let importedFuncs = 0;
   const exportNames = new Map<number, string>();
@@ -686,12 +745,16 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const bodies: { offset: number; size: number }[] = [];
   for (const sec of s.sections) {
     let p = sec.offset!;
-    const end = p + sec.fileSize;
+    end = p + sec.fileSize;
+    const more = (i: number, count: number) => {
+      if (p >= end) throw new Error(`${count} entries listed, ${i} present`);
+    };
     try {
       if (sec.type === 2) {
         const count = uleb(b, p);
         p += count.n;
-        for (let i = 0; i < count.v && p < end; i++) {
+        for (let i = 0; i < count.v; i++) {
+          more(i, count.v);
           const mod = name(p);
           p += mod.n;
           const field = name(p);
@@ -731,7 +794,8 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       } else if (sec.type === 7) {
         const count = uleb(b, p);
         p += count.n;
-        for (let i = 0; i < count.v && p < end; i++) {
+        for (let i = 0; i < count.v; i++) {
+          more(i, count.v);
           const n = name(p);
           p += n.n;
           const kind = b[p++]!;
@@ -756,9 +820,11 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       } else if (sec.type === 10) {
         const count = uleb(b, p);
         p += count.n;
-        for (let i = 0; i < count.v && p < end; i++) {
+        for (let i = 0; i < count.v; i++) {
+          more(i, count.v);
           // a function starts at its size field, as LLVM places wasm function symbols
           const sz = uleb(b, p);
+          if (p + sz.n + sz.v > end) throw new Error(`function body ${i} runs past the section`);
           bodies.push({ offset: p, size: sz.n + sz.v });
           p += sz.n + sz.v;
         }
@@ -770,10 +836,12 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
           const len = uleb(b, p);
           p += len.n;
           const subEnd = p + len.v;
+          if (subEnd > end) throw new Error(`subsection ${id} runs past the section`);
           if (id === 1) {
             const count = uleb(b, p);
             let q = p + count.n;
-            for (let i = 0; i < count.v && q < subEnd; i++) {
+            for (let i = 0; i < count.v; i++) {
+              if (q >= subEnd) throw new Error(`${count.v} names listed, ${i} present`);
               const idx = uleb(b, q);
               q += idx.n;
               const n = name(q);
@@ -785,7 +853,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
         }
       }
     } catch (e) {
-      notes.push(`${sec.name}: ${(e as Error).message}`);
+      unread.push(`section ${quote(sec.name)} could not be read to its end: ${(e as Error).message}`);
     }
   }
   const procedures: Procedure[] = [];
@@ -808,10 +876,10 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       });
     procedures.push({ addr: hex(body.offset), size: body.size, name: nm, sources: ["wasm-code"], section: "CODE" });
   });
-  notes.push(
+  const notes = [
     "wasm addresses are file offsets of each function's entry in the code section (its size field, as LLVM places them); data symbols have no address",
-  );
-  return { arch: s.arch, symbols, procedures, notes };
+  ];
+  return { arch: s.arch, symbols, procedures, unread: capNotes([...unread, ...text.notes()]), notes };
 }
 
 /** Symbols and procedures of every slice. */
@@ -824,17 +892,13 @@ export function symbols(b: Uint8Array, format: string): SymbolSlice[] {
       return [peSymbols(b, slices[0]!)];
     case "macho":
     case "macho-fat": {
-      const be = new DataView(b.buffer, b.byteOffset, b.byteLength);
-      const fat = be.getUint32(0, false) === 0xcafebabe || be.getUint32(0, false) === 0xcafebabf;
+      const magic = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0, false);
+      const fat = magic === 0xcafebabe || magic === 0xcafebabf ? fatSlices(b) : null;
       return slices.map((s, i) => {
-        const size = fat
-          ? be.getUint32(0, false) === 0xcafebabf
-            ? Number(be.getBigUint64(8 + i * 32 + 16, false))
-            : be.getUint32(8 + i * 20 + 12, false)
-          : b.length;
+        const size = fat ? fat[i]!.size : b.length;
         return s.base + size <= b.length
           ? machoSymbols(b, s, size)
-          : { arch: s.arch, symbols: [], procedures: [], notes: s.notes };
+          : { arch: s.arch, symbols: [], procedures: [], unread: s.notes, notes: [] };
       });
     }
     case "wasm":

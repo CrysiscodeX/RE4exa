@@ -1,7 +1,8 @@
 // The program model's operations (PM, W1-3; D-23):
 // - session.index stores what inventory.symbols reads from a target (every slice, every page) in
 //   pm.db under the SHA-256 of the file's bytes. The same digest with the same reader version is not
-//   read again (reused); another reader version replaces that target's rows in one transaction.
+//   stored again (reused); another reader version replaces that target's rows in one transaction.
+//   pm.db does not hold what the reader could not read, so a reused result reads the file for it.
 // - search.symbols reads a stored target back, paged, in the reader's order; with `query` it returns
 //   the symbols whose names contain the text (FTS5, trigram), the query bound as one quoted phrase
 //   so FTS5 syntax in it is literal. A query containing NUL is refused (bad_request): FTS5's parser
@@ -23,7 +24,7 @@ import { target } from "./file.ts";
 import { inventoryNative } from "./native.ts";
 import { PAGE_INPUT, PAGE_MAX } from "./page.ts";
 import { checkInput } from "./schema.ts";
-import { inventorySymbols } from "./symbols.ts";
+import { inventorySymbols, symbolsClaim } from "./symbols.ts";
 import type { JsonSchema, OpContext, Operation, OpResult } from "./types.ts";
 
 const ALL = ["linux", "darwin", "win32"] as const;
@@ -134,8 +135,7 @@ export const sessionIndex: Operation = {
       return {
         data: { file: t.rel, digest, symbols: n, reused: true },
         text: `${t.rel}: already indexed as ${digest} (${n} symbols)`,
-        coverage: "complete",
-        limitations: [],
+        ...symbolsClaim(ctx, args.path),
       };
     }
     // read everything first: a target the reader refuses stores nothing
@@ -153,6 +153,7 @@ export const sessionIndex: Operation = {
       slices.push({ arch: s.arch, rows: r.rows });
       ctx.signal?.throwIfAborted();
     }
+    const claimed = symbolsClaim(ctx, args.path);
     // the bytes read must be the bytes hashed: hash again, and store nothing if the file changed
     PM_HOOKS.afterRead?.(t.abs);
     ctx.signal?.throwIfAborted();
@@ -191,14 +192,15 @@ export const sessionIndex: Operation = {
       ctx.signal?.throwIfAborted();
     });
     const n = slices.reduce((a, s) => a + s.rows.length, 0);
+    const skipped = native.slices.length - MAX_SLICES;
     return {
       data: { file: t.rel, digest, symbols: n, reused: false },
       text: `${t.rel}: indexed ${n} symbols as ${digest}`,
-      coverage: native.slices.length > MAX_SLICES ? "partial" : "complete",
+      coverage: skipped > 0 ? "partial" : claimed.coverage,
       limitations:
-        native.slices.length > MAX_SLICES
-          ? [`only the first ${MAX_SLICES} of ${native.slices.length} slices are indexed`]
-          : [],
+        skipped > 0
+          ? [`only the first ${MAX_SLICES} of ${native.slices.length} slices are indexed`, ...claimed.limitations]
+          : claimed.limitations,
     };
   },
 };
@@ -210,7 +212,7 @@ export const searchSymbols: Operation = {
   tool: "read",
   name: "search.symbols",
   summary:
-    "Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused).",
+    "Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused). Its coverage is about the stored rows; session.index's says whether the target was read whole.",
   input: {
     type: "object",
     properties: {

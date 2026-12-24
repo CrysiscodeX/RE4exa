@@ -5,8 +5,9 @@ import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
 import "../errors.ts";
 import { goBuildInfo, goFunctions } from "../readers/go.ts";
-import { LAYOUT_FORMATS, layout } from "../readers/layout.ts";
-import { machoDetail } from "../readers/macho.ts";
+import { LAYOUT_FORMATS, type LayoutSlice, layout, pastEnd } from "../readers/layout.ts";
+import { capNotes, prefixNotes } from "../readers/limits.ts";
+import { type MachoDetail, machoDetail } from "../readers/macho.ts";
 import { elfNotes } from "../readers/notes.ts";
 import { peSecurity } from "../readers/peconfig.ts";
 import { peResources } from "../readers/resources.ts";
@@ -23,6 +24,15 @@ function native(ctx: OpContext, path: unknown) {
   const { bytes, size } = readHead(t.abs, NATIVE_CAP);
   const format = identifyBytes(bytes.subarray(0, IDENTIFY_HEAD), t.rel, size).format;
   return { ...t, bytes, size, format };
+}
+
+/** The layout, or a bad_request that says why the file's tables cannot be read. */
+function tables(b: Uint8Array, format: string): LayoutSlice[] {
+  try {
+    return layout(b, format);
+  } catch (e) {
+    throw new CoreError("bad_request", { field: "path", why: `its tables cannot be read: ${(e as Error).message}` });
+  }
 }
 
 export const inventoryNotes: Operation = {
@@ -51,8 +61,8 @@ export const inventoryNotes: Operation = {
         field: "path",
         why: `an ELF file (notes are an ELF feature); this file is ${f.format}`,
       });
-    const s = layout(f.bytes, "elf")[0]!;
-    const notes = elfNotes(f.bytes, s);
+    const s = tables(f.bytes, "elf")[0]!;
+    const { notes, unread } = elfNotes(f.bytes, s);
     const describe = (n: (typeof notes)[number]) =>
       n.buildId
         ? `build ID ${n.buildId}`
@@ -71,8 +81,8 @@ export const inventoryNotes: Operation = {
         `${f.rel}: ${notes.length} notes`,
         ...notes.map((n) => `  ${n.in}  ${n.owner} ${n.typeName ?? `type ${n.type}`}: ${describe(n)}`),
       ].join("\n"),
-      coverage: s.notes.length ? "partial" : "complete",
-      limitations: s.notes,
+      coverage: unread.length ? "partial" : "complete",
+      limitations: unread,
     };
   },
 };
@@ -102,7 +112,7 @@ export const inventoryResources: Operation = {
     const f = native(ctx, args.path);
     if (f.format !== "pe")
       throw new CoreError("bad_request", { field: "path", why: `a PE file (EXE or DLL); this file is ${f.format}` });
-    const s = layout(f.bytes, "pe")[0]!;
+    const s = tables(f.bytes, "pe")[0]!;
     const r = peResources(f.bytes, s);
     const v = r.version;
     return {
@@ -152,7 +162,7 @@ export const inventoryPe: Operation = {
     const f = native(ctx, args.path);
     if (f.format !== "pe")
       throw new CoreError("bad_request", { field: "path", why: `a PE file (EXE or DLL); this file is ${f.format}` });
-    const s = layout(f.bytes, "pe")[0]!;
+    const s = tables(f.bytes, "pe")[0]!;
     const r = peSecurity(f.bytes, s);
     const m = r.mitigations;
     const lc = r.loadConfig;
@@ -178,7 +188,7 @@ export const inventoryPe: Operation = {
 
 /** Each slice of a thin or universal Mach-O file: its architecture, start and size. */
 function machoSlices(b: Uint8Array, format: string): { arch: string; base: number; size: number }[] {
-  const lay = layout(b, format);
+  const lay = tables(b, format);
   if (format === "macho") return [{ arch: lay[0]!.arch, base: 0, size: b.length }];
   const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const fat64 = d.getUint32(0, false) === 0xcafebabf;
@@ -212,16 +222,17 @@ export const inventoryMacho: Operation = {
     const f = native(ctx, args.path);
     if (f.format !== "macho" && f.format !== "macho-fat")
       throw new CoreError("bad_request", { field: "path", why: `a Mach-O file; this file is ${f.format}` });
-    const slices = machoSlices(f.bytes, f.format).map((s) =>
-      machoDetail(f.bytes.subarray(s.base, s.base + s.size), s.arch, s.base),
-    );
-    const limitations = slices.flatMap((s) => s.notes.map((n) => `${s.arch}: ${n}`));
-    for (const s of slices)
-      for (const c of s.signature?.codeDirectories ?? [])
-        if (c.pagesVerified !== c.codeSlots)
-          limitations.push(
-            `${s.arch}: ${c.codeSlots - c.pagesVerified} of ${c.codeSlots} code pages do not match their signed hash`,
-          );
+    const ranges = machoSlices(f.bytes, f.format);
+    const slices: MachoDetail[] = [];
+    const limitations: string[] = [];
+    for (const s of ranges) {
+      if (s.base + s.size > f.bytes.length) limitations.push(`${s.arch}: the slice runs past the end of the file`);
+      const m = machoDetail(f.bytes.subarray(s.base, s.base + s.size), s.arch, s.base);
+      if (m) {
+        slices.push(m);
+        limitations.push(...prefixNotes(s.arch, m.notes));
+      } else limitations.push(`${s.arch}: the slice at ${s.base} has no Mach-O header and is not listed`);
+    }
     const sigLine = (s: (typeof slices)[number]) => {
       const sig = s.signature;
       if (!sig) return "  unsigned";
@@ -246,7 +257,7 @@ export const inventoryMacho: Operation = {
         ]),
       ].join("\n"),
       coverage: limitations.length ? "partial" : "complete",
-      limitations,
+      limitations: capNotes(limitations),
     };
   },
 };
@@ -287,18 +298,27 @@ export const inventoryGo: Operation = {
     const f = native(ctx, args.path);
     if (!(LAYOUT_FORMATS as readonly string[]).includes(f.format) || f.format === "wasm")
       throw new CoreError("bad_request", { field: "path", why: `an ELF, PE or Mach-O file; this file is ${f.format}` });
-    const s = layout(f.bytes, f.format)[0]!;
-    const buildInfo = goBuildInfo(f.bytes, s);
-    const fns = goFunctions(f.bytes, s);
+    const s = tables(f.bytes, f.format)[0]!;
+    const limitations = [...s.notes];
+    const buildInfo = goBuildInfo(f.bytes, s, limitations);
+    let fns: ReturnType<typeof goFunctions> = null;
+    try {
+      fns = goFunctions(f.bytes, s);
+    } catch (e) {
+      limitations.push(`the pclntab could not be read: ${(e as Error).message}`);
+    }
     const q = args.search as string | undefined;
     const p = pageStream(
       (fns?.funcs ?? []).filter((x) => q === undefined || x.name.includes(q)),
       args,
     );
     const go = buildInfo !== null || fns !== null;
-    const limitations: string[] = [];
+    const outside = pastEnd(s.sections.length ? s.sections : s.segments, f.bytes.length);
+    if (outside)
+      limitations.push(`${outside} sections or segments run past the end of the file and could not be searched`);
     if (go && !buildInfo) limitations.push("no build information (Go before 1.13, or removed)");
     if (go && !fns) limitations.push("no pclntab found: functions are not listed");
+    if (fns) limitations.push(...fns.unread);
     if (f.format === "macho-fat") limitations.push("only the first slice of a universal binary is read");
     return {
       data: { file: f.rel, go, buildInfo, pclntab: fns?.version ?? null, items: p.items, page: p.page },
@@ -313,7 +333,7 @@ export const inventoryGo: Operation = {
           ].join("\n")
         : `${f.rel}: not a Go binary (no build information and no pclntab)`,
       coverage: limitations.length ? "partial" : "complete",
-      limitations,
+      limitations: capNotes(limitations),
     };
   },
 };

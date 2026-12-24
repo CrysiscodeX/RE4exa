@@ -448,6 +448,21 @@ test("[+rea.family/REA-C35] a page over the response budget is shortened to fit 
   assert.ok(Buffer.byteLength(JSON.stringify(inv.data)) <= RESPONSE_BUDGET);
 });
 
+test("[+rea.family/REA-C35] data and limitations together stay within the budget, with the limitations left out counted", async () => {
+  const limitations = Array.from({ length: 5000 }, (_, i) => `limitation ${i}`);
+  const full = await longList.run({ workspace: BIN }, { offset: 7, limit: 2000 });
+  for (const budget of [2000, 50_000, 100_001]) {
+    const r = applyBudget(longList.name, { ...full, limitations }, budget);
+    const bytes = Buffer.byteLength(JSON.stringify(r.data)) + Buffer.byteLength(JSON.stringify(r.limitations));
+    assert.ok(bytes <= budget && bytes > budget - 250, `${bytes} of ${budget}`);
+    assert.equal(r.coverage, "partial");
+    const d = r.data as { items: unknown[]; page: { next: number } };
+    assert.equal(d.page.next, 7 + d.items.length);
+    const left = r.limitations.map((l) => /left out to fit the response: (\d+)$/.exec(l)?.[1]).filter(Boolean);
+    assert.deepEqual(left, [String(5000 - (r.limitations.length - 2))]);
+  }
+});
+
 test("[-rea.family/REA-C35] a result over the budget that cannot page is refused with result_too_large", () => {
   const blob = { data: { s: "z".repeat(10_000) }, text: "", coverage: "complete" as const, limitations: [] };
   assert.throws(
@@ -463,6 +478,12 @@ test("[-rea.family/REA-C35] a result over the budget that cannot page is refused
   };
   assert.throws(
     () => applyBudget("test.one", one, 1000),
+    (e: unknown) => isCoreError(e) && e.code === "result_too_large",
+  );
+  // limitations count: data that fits by itself is refused when it does not fit with them
+  const noted = { ...blob, data: { s: "z".repeat(900) }, limitations: ["n".repeat(100)] };
+  assert.throws(
+    () => applyBudget("test.noted", noted, 1000),
     (e: unknown) => isCoreError(e) && e.code === "result_too_large",
   );
   // under the budget nothing changes

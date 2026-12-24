@@ -9,7 +9,11 @@ import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identi
 import { parseMachO } from "@re4exa/core/probes/builtin/macho";
 import { parsePe } from "@re4exa/core/probes/builtin/pe";
 import { parseWasm } from "@re4exa/core/probes/builtin/wasm";
+import { NATIVE_NAME_CAP } from "@re4exa/core/probes/util";
 import "../errors.ts";
+import { fatSlices, layout, pastEnd } from "../readers/layout.ts";
+import { capNotes, prefixNotes } from "../readers/limits.ts";
+import { symbols } from "../readers/symbols.ts";
 import { readHead, target } from "./file.ts";
 import type { Operation, OpResult } from "./types.ts";
 
@@ -57,12 +61,16 @@ export function inventoryBytes(
   format: string,
   limit: number,
 ): { slices: NativeSlice[]; limitations: string[] } {
-  const limitations: string[] = [];
+  const limitations: string[] = []; // each names something that could not be read
   if (format === "elf") {
-    const e = parseElf(b, 1_000_000);
+    const e = parseElf(b, NATIVE_NAME_CAP); // past it a list says it is not complete
     // Every note the ELF parser writes means a table it could not read whole.
-    const symbolsOk = !e.notes.some((n) => /symbols/.test(n));
-    const linksOk = !e.notes.some((n) => /string table/.test(n));
+    const symbolsOk = !e.notes.some((n) => /symbol/.test(n));
+    // The parser is silent about section names (its markers) and segments (the interpreter and the
+    // library names) that lie outside the file; the layout says so.
+    const lay = layout(b, "elf")[0]!;
+    const outside = pastEnd(lay.segments, b.length);
+    const linksOk = !outside && !e.notes.some((n) => /^dynamic string table|library names/.test(n));
     return {
       slices: [
         {
@@ -78,14 +86,22 @@ export function inventoryBytes(
           markers: e.markers,
         },
       ],
-      limitations: ["exports and imports are the dynamic symbol table; .symtab is not read yet", ...e.notes],
+      limitations: [
+        ...e.notes,
+        ...lay.notes,
+        ...(outside ? [`${outside} segments run past the end of the file; what they hold could not be read`] : []),
+      ],
     };
   }
   if (format === "pe") {
     const p = parsePe(b);
     const imports = p.imports.flatMap((i) => i.functions.map((f) => `${i.dll}!${f}`));
-    const importsOk = !p.notes.some((n) => /^import/.test(n));
-    const exportsOk = !p.notes.some((n) => /^export/.test(n));
+    // The parser is silent about a delay-load directory or a name table it cannot map; reax's own
+    // reader says so.
+    const linkage = symbols(b, "pe")[0]!.linkage ?? [];
+    const importsOk =
+      !p.notes.some((n) => /^(import|exports and imports)/.test(n)) && !linkage.some((n) => /import/.test(n));
+    const exportsOk = !p.notes.some((n) => /^export/.test(n)) && !linkage.some((n) => /export/.test(n));
     return {
       slices: [
         {
@@ -101,13 +117,25 @@ export function inventoryBytes(
           markers: p.markers,
         },
       ],
-      limitations: p.notes,
+      limitations: [...p.notes, ...linkage],
     };
   }
   if (format === "macho" || format === "macho-fat") {
+    if (format === "macho-fat") {
+      try {
+        fatSlices(b);
+      } catch (e) {
+        throw new CoreError("bad_request", {
+          field: "path",
+          why: `its slices cannot be read: ${(e as Error).message}`,
+        });
+      }
+    }
     const m = parseMachO(b);
     const slices = m.slices.map((s) => {
       if (s.error) limitations.push(`slice ${s.cpu}: ${s.error}`);
+      const notes = s.notes ?? [];
+      limitations.push(...prefixNotes(`slice ${s.cpu}`, notes));
       return {
         arch: arch(s.cpu),
         bits: s.bits,
@@ -115,7 +143,7 @@ export function inventoryBytes(
         interpreter: null,
         ownName: s.id,
         links: s.dylibs.map((d) => d.name).sort(),
-        linksComplete: !s.error,
+        linksComplete: !s.error && !notes.some((n) => /library names/.test(n)),
         exports: list(s.exports.names, s.exports.count, s.exports.complete, limit),
         imports: list(s.imports.names, s.imports.count, s.imports.complete, limit),
         markers: s.markers,
@@ -126,6 +154,9 @@ export function inventoryBytes(
   if (format === "wasm") {
     const w = parseWasm(b);
     if (w.truncated) limitations.push("the module has more imports or exports than were read");
+    const custom = layout(b, "wasm")[0]!.sections.filter((x) => x.type === 0).length;
+    if (custom > w.customSections.length)
+      limitations.push(`${custom} custom sections; the markers name the first ${w.customSections.length}`);
     const imports = w.imports.map((i) => `${i.module}.${i.name}`);
     const exports = w.exports.map((e) => e.name);
     return {
@@ -177,7 +208,7 @@ export const identifyFile: Operation = {
   },
   effect: "read",
   cost: "cheap",
-  untrusted: false,
+  untrusted: true, // the file's name: behind a symlink the target chose, it is the target's text
   platforms: [...ALL],
   examples: [
     {
@@ -261,13 +292,20 @@ export const inventoryNative: Operation = {
     const id = identifyBytes(bytes.subarray(0, IDENTIFY_HEAD), t.rel, size);
     const { slices, limitations } = inventoryBytes(bytes, id.format, Number(args.limit ?? 200));
     const complete =
-      slices.every((s) => s.linksComplete && s.exports.complete && s.imports.complete) &&
-      !limitations.some((l) => l.startsWith("slice"));
+      slices.every((s) => s.linksComplete && s.exports.complete && s.imports.complete) && !limitations.length;
+    if (!complete && !limitations.length)
+      limitations.push("not every name is listed: the lists whose complete field is false are cut");
     return {
       data: { file: t.rel, format: id.format, slices },
       text: render(t.rel, id.format, slices),
       coverage: complete ? "complete" : "partial",
-      limitations,
+      limitations:
+        id.format === "elf"
+          ? capNotes([
+              "exports and imports are the dynamic symbol table; inventory.symbols also lists .symtab",
+              ...limitations,
+            ])
+          : capNotes(limitations),
     };
   },
 };

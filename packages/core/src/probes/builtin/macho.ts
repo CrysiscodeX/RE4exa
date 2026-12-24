@@ -4,8 +4,8 @@
 
 import { isCoreError } from "../../errors.ts";
 import type { Json } from "../../evidence/jcs.ts";
-import { type AssayProbe, cstr, fail, NATIVE_NAME_CAP, toHex, u8, u32, u64 } from "../util.ts";
-import { libFindings, NATIVE_CAP } from "./elf.ts";
+import { type AssayProbe, cstr, fail, NATIVE_NAME_CAP, toHex, u8, u32, u64, utf8 } from "../util.ts";
+import { libFindings, NAME_BYTES, NATIVE_CAP, NativeBudget } from "./elf.ts";
 
 const CPU: Record<number, string> = {
   7: "x86",
@@ -68,6 +68,8 @@ export interface MachOSlice {
   /** Undefined external symbols in LC_SYMTAB: what the binary takes from its dylibs. */
   imports: { count: number; names: string[]; complete: boolean };
   error?: string;
+  /** What a limit cut from this slice; absent when nothing was. */
+  notes?: string[];
 }
 
 /** Most export or import names kept per slice. */
@@ -87,12 +89,15 @@ function uleb(b: Uint8Array, o: number, end: number): { v: number; next: number 
   return fail("Mach-O: bad ULEB128 in the exports trie");
 }
 
-/** Walk the exports trie: each node has terminal info, then edges (label, child offset). */
+/** Walk the exports trie: each node has terminal info, then edges (label, child offset). The names
+ * share their prefixes, so together they can be far larger than the trie: they are charged to the
+ * budget, and the walk stops, with complete false, when it is spent. */
 export function readExportsTrie(
   b: Uint8Array,
   start: number,
   size: number,
   cap = MACHO_NAME_CAP,
+  budget = new NativeBudget(b.length),
 ): MachOSlice["exports"] {
   const end = start + size;
   if (size === 0) return { count: 0, names: [], complete: true };
@@ -103,7 +108,11 @@ export function readExportsTrie(
   let complete = true;
   while (stack.length) {
     const { off, prefix } = stack.pop()!;
-    if (seen.has(off) || off >= size || prefix.length > 4096) {
+    if (budget.names <= 0 || budget.entries <= 0) {
+      complete = false;
+      break;
+    }
+    if (seen.has(off) || off >= size || prefix.length > NAME_BYTES) {
       complete = false;
       continue;
     }
@@ -112,7 +121,8 @@ export function readExportsTrie(
     const term = uleb(b, p, end);
     p = term.next;
     if (term.v > 0) {
-      if (names.length < cap) names.push(prefix);
+      budget.names -= prefix.length;
+      if (names.length < cap && budget.names >= 0) names.push(prefix);
       else complete = false;
       p += term.v;
     }
@@ -120,12 +130,15 @@ export function readExportsTrie(
     const children = u8(b, p++);
     for (let i = 0; i < children; i++) {
       let q = p;
-      while (q < end && b[q] !== 0) q++;
-      if (q >= end) {
+      // a node can start inside another's label, so what each reads is charged
+      const stop = Math.min(end, p + NAME_BYTES + 1);
+      while (q < stop && b[q] !== 0) q++;
+      budget.entries -= q - p + 1;
+      if (q >= stop) {
         complete = false;
         break;
       }
-      const label = new TextDecoder().decode(b.subarray(p, q));
+      const label = utf8(b.subarray(p, q));
       const child = uleb(b, q + 1, end);
       p = child.next;
       stack.push({ off: child.v, prefix: prefix + label });
@@ -141,7 +154,7 @@ function readUndefinedSymbols(
   cmd: number,
   le: boolean,
   is64: boolean,
-  cap = MACHO_NAME_CAP,
+  budget: NativeBudget,
 ): MachOSlice["imports"] {
   const symoff = u32(b, cmd + 8, le);
   const nsyms = u32(b, cmd + 12, le);
@@ -152,6 +165,11 @@ function readUndefinedSymbols(
   const names: string[] = [];
   let complete = true;
   for (let i = 0; i < nsyms; i++) {
+    budget.entries -= step;
+    if (budget.entries < 0) {
+      complete = false;
+      break;
+    }
     const e = symoff + i * step;
     const type = u8(b, e + 4);
     if (type & 0xe0 || (type & 0x0e) !== 0 || !(type & 0x01)) continue;
@@ -160,11 +178,13 @@ function readUndefinedSymbols(
       complete = false;
       continue;
     }
-    if (names.length >= cap) {
+    const name = names.length < MACHO_NAME_CAP ? budget.name(b, stroff + strx, stroff + strsize) : null;
+    if (!name) {
       complete = false;
       break;
     }
-    names.push(cstr(b, stroff + strx, 4096, stroff + strsize));
+    if (name.cut) complete = false;
+    names.push(name.text);
   }
   names.sort();
   return { count: names.length, names, complete };
@@ -179,7 +199,7 @@ function ver(v: number): string {
   return `${Math.floor(v / 65536)}.${(v >> 8) & 0xff}.${v & 0xff}`;
 }
 
-export function parseThin(b: Uint8Array): MachOSlice {
+export function parseThin(b: Uint8Array, budget = new NativeBudget(b.length)): MachOSlice {
   const m = u32(b, 0, false);
   let le: boolean;
   let is64: boolean;
@@ -213,13 +233,19 @@ export function parseThin(b: Uint8Array): MachOSlice {
     imports: { count: 0, names: [], complete: true },
   };
   const markers = new Set<string>();
+  let cutNames = 0;
   let o = hdr;
-  for (let i = 0; i < Math.min(ncmds, 8192); i++) {
+  // every command takes at least 8 of sizeofcmds, so the file bounds this loop
+  for (let i = 0; i < ncmds; i++) {
     if (o + 8 > end) fail("Mach-O: load command past sizeofcmds");
     const cmd = u32(b, o, le);
     const size = u32(b, o + 4, le);
     if (size < 8 || o + size > end) fail("Mach-O: bad load command size", { cmd, size });
-    const str = (rel: number) => cstr(b, o + u32(b, o + rel, le), 4096, o + size);
+    const str = (rel: number) => {
+      const s = budget.name(b, o + u32(b, o + rel, le), o + size);
+      if (!s || s.cut) cutNames++;
+      return s?.text ?? "";
+    };
     const kind = DYLIB_CMDS[cmd];
     if (kind) {
       out.dylibs.push({ name: str(8), kind, current: ver(u32(b, o + 16, le)), compat: ver(u32(b, o + 20, le)) });
@@ -228,10 +254,11 @@ export function parseThin(b: Uint8Array): MachOSlice {
     else if (cmd === 0x1d) out.codeSignature = true;
     else if (cmd === 0x21 || cmd === 0x2c) out.encrypted = u32(b, o + 16, le) !== 0;
     else if (cmd === 0x1b) out.uuid = toHex(b.subarray(o + 8, o + 24));
-    else if (cmd === 0x80000033) out.exports = readExportsTrie(b, u32(b, o + 8, le), u32(b, o + 12, le));
+    else if (cmd === 0x80000033)
+      out.exports = readExportsTrie(b, u32(b, o + 8, le), u32(b, o + 12, le), MACHO_NAME_CAP, budget);
     else if ((cmd === 0x22 || cmd === 0x80000022) && u32(b, o + 44, le) > 0)
-      out.exports = readExportsTrie(b, u32(b, o + 40, le), u32(b, o + 44, le));
-    else if (cmd === 0x2) out.imports = readUndefinedSymbols(b, o, le, is64);
+      out.exports = readExportsTrie(b, u32(b, o + 40, le), u32(b, o + 44, le), MACHO_NAME_CAP, budget);
+    else if (cmd === 0x2) out.imports = readUndefinedSymbols(b, o, le, is64, budget);
     else if (cmd === 0x32) {
       out.platform = PLATFORMS[u32(b, o + 8, le)] ?? `${u32(b, o + 8, le)}`;
       out.minOs = ver(u32(b, o + 12, le));
@@ -242,7 +269,7 @@ export function parseThin(b: Uint8Array): MachOSlice {
       const nsects = u32(b, o + (cmd === 0x19 ? 64 : 48), le);
       const first = o + (cmd === 0x19 ? 72 : 56);
       const step = cmd === 0x19 ? 80 : 68;
-      for (let s = 0; s < Math.min(nsects, 512); s++) {
+      for (let s = 0; s < nsects; s++) {
         const so = first + s * step;
         if (so + 16 > o + size) break;
         const name = cstr(b, so, 16, so + 16);
@@ -254,6 +281,11 @@ export function parseThin(b: Uint8Array): MachOSlice {
     o += size;
   }
   out.markers = [...markers].sort();
+  const notes: string[] = [];
+  if (cutNames) notes.push(`${cutNames} library names or paths are cut to ${NAME_BYTES} bytes or missing`);
+  if (budget.names <= 0 || budget.entries <= 0)
+    notes.push("export and import names stop here: with the ones before, they are larger than the file plus 16 MiB");
+  if (notes.length) out.notes = notes;
   return out;
 }
 
@@ -264,6 +296,7 @@ export function parseMachO(b: Uint8Array): MachOInfo {
   const n = u32(b, 4, false);
   if (n === 0 || n > 64) fail("Mach-O fat: implausible architecture count", { n });
   const slices: MachOSlice[] = [];
+  const budget = new NativeBudget(b.length); // one for all: slices can overlap
   for (let i = 0; i < n; i++) {
     const o = 8 + i * (fat64 ? 32 : 20);
     const off = fat64 ? u64(b, o + 8, false) : u32(b, o + 8, false);
@@ -274,7 +307,7 @@ export function parseMachO(b: Uint8Array): MachOInfo {
       continue;
     }
     try {
-      slices.push(parseThin(b.subarray(off, off + size)));
+      slices.push(parseThin(b.subarray(off, off + size), budget));
     } catch (e) {
       if (!isCoreError(e)) throw e;
       slices.push({ ...emptySlice(cpu), error: String(e.detail?.reason ?? e.message) });
@@ -305,7 +338,7 @@ function emptySlice(cpu: number): MachOSlice {
 
 export const machoInfo: AssayProbe = {
   id: "macho.info",
-  version: "2",
+  version: "3", // 3: every limit reached is a limitation
   predicate: "macho.info",
   summary: "Mach-O CPU types (thin and fat), file type, LC_LOAD_DYLIB/LC_ID_DYLIB, LC_RPATH, code signature",
   appliesTo: (i) => i.format === "macho" || i.format === "macho-fat",
@@ -324,6 +357,7 @@ export const machoInfo: AssayProbe = {
         "the code signature is detected, not validated",
         "dlopen at run time is not in the load commands",
         ...broken.map((s) => `slice ${s.cpu}: ${s.error}`),
+        ...info.slices.flatMap((s) => (s.notes ?? []).map((n) => `slice ${s.cpu}: ${n}`)),
       ],
     };
   },

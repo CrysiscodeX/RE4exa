@@ -4,7 +4,8 @@ import { CoreError } from "@re4exa/core/errors";
 import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
 import "../errors.ts";
-import { addressToOffset, LAYOUT_FORMATS, layout } from "../readers/layout.ts";
+import { LAYOUT_FORMATS, layout, offsetFinder, pastEnd, sectionEntropy } from "../readers/layout.ts";
+import { capNotes, hiddenNote, splitNotes } from "../readers/limits.ts";
 import { type Procedure, type Sym, type SymbolSlice, symbols } from "../readers/symbols.ts";
 import { pageStream } from "./bytes.ts";
 import { readHead, target } from "./file.ts";
@@ -12,8 +13,6 @@ import { inventoryBytes } from "./native.ts";
 import { PAGE_INPUT } from "./page.ts";
 import type { JsonSchema, OpContext, Operation, OpResult } from "./types.ts";
 
-/** A reader note that says part of a table was not read: the result is partial. */
-const CUT = /cut|could not|not read yet|past its table/;
 const ALL = ["linux", "darwin", "win32"] as const;
 const PATH: JsonSchema = { type: "string", description: "File path inside the workspace", maxLength: 4096 };
 const ARCH: JsonSchema = {
@@ -21,6 +20,8 @@ const ARCH: JsonSchema = {
   maxLength: 32,
   description: "Which slice of a universal binary (its architecture); the first slice if omitted",
 };
+/** Most symbols of one name read.symbol gives. */
+const MATCH_CAP = 1000;
 const SEARCH: JsonSchema = { type: "string", maxLength: 1024, description: "Keep only names containing this text" };
 
 function load(ctx: OpContext, path: unknown) {
@@ -47,6 +48,21 @@ function slice(slices: SymbolSlice[], arch: unknown): SymbolSlice {
   if (!s) throw new CoreError("bad_request", { field: "arch", why: `one of ${slices.map((x) => x.arch).join(", ")}` });
   return s;
 }
+
+/** What a result over these slices may claim (the rule is SymbolSlice's): partial when anything in
+ * its scope was not read. `unread` adds what the operation itself could not read. */
+function claim(slices: readonly SymbolSlice[], unread: readonly string[] = []) {
+  const own = splitNotes(unread);
+  const read = splitNotes(slices.flatMap((s) => s.unread));
+  // both lists start from the same tables' notes, so what one hides the other hides too
+  const hidden = hiddenNote(Math.max(own.hidden, read.hidden));
+  const missing = new Set([...own.shown, ...read.shown]);
+  const coverage: OpResult["coverage"] = missing.size || hidden.length ? "partial" : "complete";
+  return { coverage, limitations: capNotes([...new Set([...missing, ...slices.flatMap((s) => s.notes)]), ...hidden]) };
+}
+
+/** claim() for every slice of a file: session.index stores all of them. */
+export const symbolsClaim = (ctx: OpContext, path: unknown) => claim(load(ctx, path).slices);
 
 const contains = (name: string | null, q: string | undefined, fold: boolean) =>
   q === undefined || (name !== null && (fold ? name.toLowerCase().includes(q.toLowerCase()) : name.includes(q)));
@@ -103,8 +119,7 @@ export const inventorySymbols: Operation = {
             `  ${x.addr ?? "undefined"}  ${x.kind} ${x.bind}  ${x.name}${x.version ? `${x.versionHidden || !x.defined ? "@" : "@@"}${x.version}` : ""}${x.library ? `  [${x.library}]` : ""}${x.section ? `  (${x.section})` : ""}`,
         ),
       ].join("\n"),
-      coverage: s.notes.some((n) => CUT.test(n)) ? "partial" : "complete",
-      limitations: s.notes,
+      ...claim([s]),
     };
   },
 };
@@ -149,7 +164,7 @@ export const inventoryProcedures: Operation = {
       args,
     );
     const unnamed = s.procedures.filter((x) => x.name === null).length;
-    const limitations = [...s.notes];
+    const { coverage, limitations } = claim([s]);
     if (q !== undefined && unnamed) limitations.push(`${unnamed} procedures have no name and cannot match a search`);
     return {
       data: { file: l.rel, format: l.format, arch: s.arch, items: p.items, page: p.page },
@@ -159,7 +174,7 @@ export const inventoryProcedures: Operation = {
           (x) => `  ${x.addr}  ${x.size ?? "?"} bytes  ${x.name ?? `sub_${x.addr.slice(2)}`}  [${x.sources.join(",")}]`,
         ),
       ].join("\n"),
-      coverage: s.notes.some((n) => CUT.test(n)) ? "partial" : "complete",
+      coverage,
       limitations,
     };
   },
@@ -214,13 +229,16 @@ export const readSymbol: Operation = {
     const l = load(ctx, args.path);
     const s = slice(l.slices, args.arch);
     const lay = layout(l.bytes, l.format).find((x) => x.arch === s.arch) ?? layout(l.bytes, l.format)[0]!;
+    const offsetOf = offsetFinder(lay);
     const fileOffset = (addr: string | null) =>
-      addr === null ? null : l.format === "wasm" ? Number(BigInt(addr)) : addressToOffset(lay, BigInt(addr)).offset;
+      addr === null ? null : l.format === "wasm" ? Number(BigInt(addr)) : offsetOf(BigInt(addr));
     if (args.name !== undefined) {
       const name = String(args.name);
       const syms = s.symbols.filter((x) => x.name === name);
       const procs = s.procedures.filter((x) => x.name === name);
-      const items = syms.map((x) => ({ ...x, offset: fileOffset(x.addr) }));
+      const items = syms.slice(0, MATCH_CAP).map((x) => ({ ...x, offset: fileOffset(x.addr) }));
+      const more =
+        syms.length > MATCH_CAP ? [`${syms.length} symbols have this name; the first ${MATCH_CAP} are listed`] : [];
       const proc = procs[0] ?? (syms[0]?.addr ? containing(s.procedures, BigInt(syms[0].addr)) : null);
       return {
         data: {
@@ -242,8 +260,7 @@ export const readSymbol: Operation = {
                 ...(proc ? [`  procedure ${proc.addr}, ${proc.size ?? "?"} bytes [${proc.sources.join(",")}]`] : []),
               ].join("\n")
             : `${l.rel} ${s.arch}: no symbol named ${JSON.stringify(name)}`,
-        coverage: "complete",
-        limitations: s.notes,
+        ...claim([s], more),
       };
     }
     const a = String(args.address).trim();
@@ -278,8 +295,7 @@ export const readSymbol: Operation = {
         symbolCovers: symCovers,
       },
       text: `${l.rel} ${s.arch}: 0x${addr.toString(16)} is ${label ?? "in no known procedure or symbol"}`,
-      coverage: "complete",
-      limitations: s.notes,
+      ...claim([s]),
     };
   },
 };
@@ -307,18 +323,10 @@ export const inventoryOverview: Operation = {
     const l = load(ctx, args.path);
     const inv = inventoryBytes(l.bytes, l.format, 50);
     const lay = layout(l.bytes, l.format);
+    const random = sectionEntropy(l.bytes, lay, 256);
     const slices = l.slices.map((s, i) => {
       const n = inv.slices[i];
       const g = lay[i]!;
-      const high: string[] = [];
-      for (const x of g.sections) {
-        if (x.offset === null || x.fileSize < 256 || x.offset + x.fileSize > l.bytes.length) continue;
-        const c = new Uint32Array(256);
-        for (let k = x.offset; k < x.offset + x.fileSize; k++) c[l.bytes[k]!]!++;
-        let h = 0;
-        for (const v of c) if (v) h -= (v / x.fileSize) * Math.log2(v / x.fileSize);
-        if (h >= 7.2) high.push(x.name);
-      }
       return {
         arch: s.arch,
         kind: n?.kind ?? null,
@@ -331,10 +339,18 @@ export const inventoryOverview: Operation = {
           undefined: s.symbols.filter((x) => !x.defined).length,
         },
         procedures: { total: s.procedures.length, named: s.procedures.filter((p) => p.name !== null).length },
-        highEntropySections: high,
+        highEntropySections: random.sections
+          .filter((x) => x.slice === g && x.entropy >= 7.2)
+          .map((x) => x.section.name),
       };
     });
-    const limitations = [...new Set([...inv.limitations, ...l.slices.flatMap((s) => s.notes)])];
+    // every limitation inventoryBytes gives names something it could not read
+    const unread = [...inv.limitations];
+    const outside = lay.reduce((n, g) => n + pastEnd(g.sections, l.bytes.length), 0);
+    if (outside) unread.push(`${outside} sections run past the end of the file; their entropy could not be computed`);
+    if (random.overlapping)
+      unread.push(`${random.overlapping} sections overlap others; their entropy was not computed`);
+    if (!unread.length && !inv.slices.every((x) => x.linksComplete)) unread.push("the links could not all be read");
     return {
       data: { file: l.rel, format: l.format, size: l.size, slices },
       text: [
@@ -344,8 +360,7 @@ export const inventoryOverview: Operation = {
             `  ${s.arch} ${s.kind ?? ""}${s.entry ? `, entry ${s.entry}` : ""}: ${s.sections} sections, ${s.segments} segments; ${s.symbols.defined} defined and ${s.symbols.undefined} undefined symbols; ${s.procedures.total} procedures (${s.procedures.named} named); links ${s.links.join(", ") || "none"}${s.highEntropySections.length ? `; high entropy: ${s.highEntropySections.join(", ")}` : ""}`,
         ),
       ].join("\n"),
-      coverage: inv.slices.every((x) => x.linksComplete) ? "complete" : "partial",
-      limitations,
+      ...claim(l.slices, unread),
     };
   },
 };

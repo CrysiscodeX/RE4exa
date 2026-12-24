@@ -1020,6 +1020,22 @@ import { type Finding } from "../../evidence/record.ts";
 import { type AssayProbe } from "../util.ts";
 /** Bytes of a binary read into memory for the native parsers. */
 export declare const NATIVE_CAP: number;
+/** Longest name kept from a native binary's tables, in bytes. */
+export declare const NAME_BYTES = 4096;
+/** What a parser may still take from one file. Its records can point many times at the same bytes,
+ * so names and table entries are charged each time they are read, against the file's size plus
+ * 16 MiB. */
+export declare class NativeBudget {
+    names: number;
+    entries: number;
+    constructor(size: number);
+    /** The NUL-terminated name at `o`, of at most `max` bytes; null, and nothing is decoded, once the
+     * budget is spent. `cut` is true when the name is longer than the part given. */
+    name(b: Uint8Array, o: number, end?: number, max?: number): {
+        text: string;
+        cut: boolean;
+    } | null;
+}
 export interface ElfInfo {
     bits: 32 | 64;
     endian: "little" | "big";
@@ -1181,6 +1197,7 @@ export {};
 
 //// probes/builtin/macho.d.ts
 import { type AssayProbe } from "../util.ts";
+import { NativeBudget } from "./elf.ts";
 export interface MachOSlice {
     cpu: string;
     bits: 32 | 64;
@@ -1214,16 +1231,20 @@ export interface MachOSlice {
         complete: boolean;
     };
     error?: string;
+    /** What a limit cut from this slice; absent when nothing was. */
+    notes?: string[];
 }
 /** Most export or import names kept per slice. */
 export declare const MACHO_NAME_CAP = 100000;
-/** Walk the exports trie: each node has terminal info, then edges (label, child offset). */
-export declare function readExportsTrie(b: Uint8Array, start: number, size: number, cap?: number): MachOSlice["exports"];
+/** Walk the exports trie: each node has terminal info, then edges (label, child offset). The names
+ * share their prefixes, so together they can be far larger than the trie: they are charged to the
+ * budget, and the walk stops, with complete false, when it is spent. */
+export declare function readExportsTrie(b: Uint8Array, start: number, size: number, cap?: number, budget?: NativeBudget): MachOSlice["exports"];
 export interface MachOInfo {
     fat: boolean;
     slices: MachOSlice[];
 }
-export declare function parseThin(b: Uint8Array): MachOSlice;
+export declare function parseThin(b: Uint8Array, budget?: NativeBudget): MachOSlice;
 export declare function parseMachO(b: Uint8Array): MachOInfo;
 export declare const machoInfo: AssayProbe;
 

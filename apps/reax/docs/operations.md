@@ -9,7 +9,7 @@ test (`test/ops.test.ts`) against the fixture corpus.
 
 What a file is: format, format families and MIME type, from its first 256 KiB and its name.
 
-Effect: read. Cost: cheap. Output from the target is not target text. Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -427,7 +427,7 @@ Ledger rows: `rea.tool/read_bytes`, `leanrea/LEAN-C07`.
 
 Every file offset where a byte pattern occurs (hex with ?? wildcards, or text with optional ASCII case folding), overlapping matches included. Pages with offset and limit.
 
-Effect: read. Cost: medium. Output from the target is not target text. Platforms: linux, darwin, win32.
+Effect: read. Cost: medium. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -510,7 +510,7 @@ Ledger rows: `rea.tool/address_name`, `rea.tool/procedure_address`, `rea.tool/pr
 
 Shannon entropy (bits per byte, 0 to 8) of any file: the whole file, each block of a fixed size, and for native binaries each section's bytes. High entropy suggests compressed or encrypted data. Blocks page with offset and limit.
 
-Effect: read. Cost: medium. Output from the target is not target text. Platforms: linux, darwin, win32.
+Effect: read. Cost: medium. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -535,7 +535,7 @@ Ledger rows: `rea.tool/inspect_byte_entropy`.
 
 ### `search.symbols`
 
-Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused).
+Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused). Its coverage is about the stored rows; session.index's says whether the target was read whole.
 
 Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
 

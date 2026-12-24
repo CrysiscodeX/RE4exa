@@ -55,42 +55,84 @@ export function operation(name: string): Operation {
  * under 8k characters too, below the point where clients cut it. */
 export const TEXT_CAP = 8000;
 
-/** Most bytes one result's data may take as JSON (rea row C35: refuse early, with a continuation,
- * rather than send something a client cannot take). */
+/** Most bytes one result's data and limitations may take together as JSON (rea row C35: refuse
+ * early, with a continuation, rather than send something a client cannot take). */
 export const RESPONSE_BUDGET = 1024 * 1024;
 
 const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v) ?? "");
 
-/** A paged result over the budget keeps the longest prefix of its page that fits, and page.next
- * continues after it; any other result over the budget is refused. */
-function fitPage(name: string, r: OpResult, budget: number): OpResult {
-  if (size(r.data) <= budget) return r;
-  const d = r.data as { items?: unknown[]; page?: Page } | null;
-  if (!d || !Array.isArray(d.items) || !d.page)
-    throw new CoreError("result_too_large", { operation: name, bytes: size(r.data), budget });
-  let lo = 0;
-  let hi = d.items.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (size({ ...d, items: d.items.slice(0, mid) }) <= budget) lo = mid;
-    else hi = mid - 1;
+/** Limitations may take one part in this many of a budget. */
+const LIMITATIONS_SHARE = 8;
+
+/** Limitations over their share of the budget keep the first ones that fit and one more line that
+ * counts the rest; the result is then partial. */
+export function fitLimitations(r: OpResult, budget: number): OpResult {
+  const share = budget / LIMITATIONS_SHARE;
+  let used = 0;
+  let kept = 0;
+  for (const l of r.limitations) {
+    used += size(l) + 1;
+    if (used > share) break;
+    kept++;
   }
-  if (lo === 0) throw new CoreError("result_too_large", { operation: name, bytes: size(r.data), budget });
-  const page: Page = { ...d.page, limit: lo, next: d.page.offset + lo < d.page.total ? d.page.offset + lo : null };
+  const left = r.limitations.length - kept;
+  if (left === 0) return r;
   return {
     ...r,
-    data: { ...d, items: d.items.slice(0, lo), page },
-    limitations: [
-      ...r.limitations,
-      `page shortened to ${lo} rows to fit the ${budget}-byte response budget; continue at offset ${page.next}`,
-    ],
+    coverage: "partial",
+    limitations: [...r.limitations.slice(0, kept), `limitations left out to fit the response: ${left}`],
   };
 }
 
-/** What every result goes through before it leaves reax: the data within the response budget
- * (paged results shortened, others refused) and the text within TEXT_CAP. */
+/** The rows of a paged result, or null when it is not paged. */
+export function pageRows(r: OpResult): unknown[] | null {
+  const d = r.data as { items?: unknown[]; page?: Page } | null;
+  return d?.page && Array.isArray(d.items) ? d.items : null;
+}
+
+/** A paged result with only the first n rows of its page; page.next continues after them, and a
+ * limitation says so, with why. All its rows: the result itself. */
+export function firstRows(r: OpResult, n: number, why: string): OpResult {
+  const d = r.data as { items: unknown[]; page: Page };
+  if (n >= d.items.length) return r;
+  const page: Page = { ...d.page, limit: n, next: d.page.offset + n };
+  return {
+    ...r,
+    data: { ...d, items: d.items.slice(0, n), page },
+    limitations: [...r.limitations, `page shortened to ${n} rows ${why}; continue at offset ${page.next}`],
+  };
+}
+
+/** The largest n from 1 to max for which fits(n) holds, or 0. fits must hold for every n below one
+ * it holds for. */
+export function mostRows(max: number, fits: (n: number) => boolean): number {
+  let lo = 0;
+  let hi = max;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/** A paged result over the budget keeps the longest prefix of its page that fits, and page.next
+ * continues after it; any other result over the budget is refused. */
+function fitPage(name: string, r: OpResult, budget: number): OpResult {
+  const bytes = (x: OpResult) => size(x.data) + size(x.limitations);
+  const total = bytes(r);
+  if (total <= budget) return r;
+  const why = `to fit the ${budget}-byte response budget`;
+  const n = mostRows((pageRows(r)?.length ?? 0) - 1, (k) => bytes(firstRows(r, k, why)) <= budget);
+  if (n === 0) throw new CoreError("result_too_large", { operation: name, bytes: total, budget });
+  return firstRows(r, n, why);
+}
+
+/** What every result goes through before it leaves reax: the limitations within their share of the
+ * response budget, the data and limitations within the budget (paged results shortened, others
+ * refused) and the text within TEXT_CAP. */
 export function applyBudget(name: string, r: OpResult, budget = RESPONSE_BUDGET): OpResult {
-  const fitted = fitPage(name, r, budget);
+  const fitted = fitPage(name, fitLimitations(r, budget), budget);
   if (fitted.text.length <= TEXT_CAP) return fitted;
   return {
     ...fitted,
@@ -98,17 +140,23 @@ export function applyBudget(name: string, r: OpResult, budget = RESPONSE_BUDGET)
   };
 }
 
-/** Run a resolved operation: its input checked, the caller's signal checked before it starts, its
- * result within the budget. */
+/** Run a resolved operation, its input checked and the caller's signal checked before it starts. The
+ * result is as the operation returned it: the caller applies the budget. */
+export async function runUnbudgeted(op: Operation, args: unknown, ctx: OpContext): Promise<OpResult> {
+  const checked = checkInput(op.name, op.input, args);
+  ctx.signal?.throwIfAborted();
+  return op.run(ctx, checked);
+}
+
+/** runUnbudgeted, with the result within the budget. */
 export async function runOp(
   op: Operation,
   args: unknown,
   ctx: OpContext,
   opts: { budget?: number } = {},
 ): Promise<OpResult & { operation: string }> {
-  const checked = checkInput(op.name, op.input, args);
-  ctx.signal?.throwIfAborted();
-  return { ...applyBudget(op.name, await op.run(ctx, checked), opts.budget ?? RESPONSE_BUDGET), operation: op.name };
+  const r = await runUnbudgeted(op, args, ctx);
+  return { ...applyBudget(op.name, r, opts.budget ?? RESPONSE_BUDGET), operation: op.name };
 }
 
 export function runOperation(

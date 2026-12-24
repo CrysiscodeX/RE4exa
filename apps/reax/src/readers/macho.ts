@@ -5,6 +5,7 @@
 // entitlements. Load commands are checked against llvm-objdump --macho --private-headers; the page
 // hashes are checked against the bytes they cover, which needs no tool at all.
 import { createHash } from "node:crypto";
+import { Names } from "./limits.ts";
 
 export interface LoadCommand {
   index: number;
@@ -176,6 +177,76 @@ function hashOf(type: number, data: Uint8Array): Buffer | null {
   return null;
 }
 
+/** Digest length by hash type; a CodeDirectory's own hash size must agree. */
+const HASH_SIZE: Record<number, number> = { 1: 20, 2: 32, 3: 20, 4: 48 };
+/** Most load commands read (core's reader has the same bound). */
+const COMMAND_CAP = 8192;
+/** Bytes of each command's fixed fields, for the commands whose fields are read. */
+const COMMAND_SIZE: Record<number, number> = {
+  1: 24,
+  2: 24,
+  12: 24,
+  13: 24,
+  14: 12,
+  15: 12,
+  25: 24,
+  27: 24,
+  29: 16,
+  30: 16,
+  32: 24,
+  33: 20,
+  34: 48,
+  36: 16,
+  37: 16,
+  38: 16,
+  39: 12,
+  41: 16,
+  42: 16,
+  43: 16,
+  44: 20,
+  46: 16,
+  47: 16,
+  48: 16,
+  50: 24,
+  2147483672: 24,
+  2147483676: 12,
+  2147483679: 24,
+  2147483682: 48,
+  2147483683: 24,
+  2147483688: 24,
+  2147483699: 16,
+  2147483700: 16,
+};
+
+/** How many of a CodeDirectory's page hashes match the slice's bytes, over the pages that both the
+ * slice and the directory's hash array hold, and why the others were not checked. */
+function checkPages(
+  slice: Uint8Array,
+  blob: Uint8Array,
+  cd: { nCode: number; hashOffset: number; hashSize: number; hashType: number; pageLog: number; codeLimit: number },
+  elsewhere: boolean,
+): { verified: number; checked: number; why: string } {
+  const none = (why: string) => ({ verified: 0, checked: 0, why });
+  if (HASH_SIZE[cd.hashType] !== cd.hashSize)
+    return none(`hash type ${cd.hashType} with ${cd.hashSize}-byte hashes is not read`);
+  // 0 means one hash over everything; real pages are 4 KiB or 16 KiB
+  if (cd.pageLog !== 0 && (cd.pageLog < 12 || cd.pageLog > 31))
+    return none(`a page size of 2^${cd.pageLog} is not read`);
+  if (elsewhere) return none("scattered pages and 64-bit limits are not read");
+  const page = cd.pageLog ? 2 ** cd.pageLog : cd.codeLimit;
+  const limit = Math.min(cd.codeLimit, slice.length);
+  const pages = page ? Math.ceil(limit / page) : 0;
+  const held = Math.max(0, Math.floor((blob.length - cd.hashOffset) / cd.hashSize));
+  const checked = Math.min(cd.nCode, pages, held);
+  let verified = 0;
+  for (let i = 0; i < checked; i++) {
+    const h = hashOf(cd.hashType, slice.subarray(i * page, Math.min((i + 1) * page, limit)))!;
+    const at = cd.hashOffset + i * cd.hashSize;
+    if (h.equals(blob.subarray(at, at + cd.hashSize))) verified++;
+  }
+  return { verified, checked, why: "they lie past the signed code, the slice or the hashes it holds" };
+}
+
 function signature(slice: Uint8Array, at: number, size: number, notes: string[]): CodeSignature | null {
   if (at + 12 > slice.length) {
     notes.push("LC_CODE_SIGNATURE points past the end of the slice");
@@ -197,27 +268,39 @@ function signature(slice: Uint8Array, at: number, size: number, notes: string[])
     cms: false,
   };
   const blobData = new Map<number, Uint8Array>();
+  let unread = Math.max(0, count - 64); // blobs past the cap, the slice or their own format
   for (let i = 0; i < Math.min(count, 64); i++) {
     const e = at + 12 + i * 8;
-    if (e + 8 > slice.length) break;
+    if (e + 8 > slice.length) {
+      unread += Math.min(count, 64) - i;
+      break;
+    }
     const type = d.getUint32(e, false);
     const off = at + d.getUint32(e + 4, false);
-    if (off + 8 > slice.length) continue;
+    if (off + 8 > slice.length) {
+      unread++;
+      continue;
+    }
     const length = d.getUint32(off + 4, false);
+    if (off + length > slice.length) unread++;
     cs.blobs.push({
       type: BLOB[type] ?? (type >= 0x1000 && type < 0x1005 ? "AlternateCodeDirectory" : `0x${type.toString(16)}`),
       offset: off,
       length,
     });
     blobData.set(type, slice.subarray(off, Math.min(slice.length, off + length)));
-    if (type === 5) cs.entitlements = new TextDecoder().decode(slice.subarray(off + 8, off + length));
     if (type === 7) cs.derEntitlements = true;
     if (type === 0x10000) cs.cms = length > 8;
   }
+  const entitlements = blobData.get(5);
+  if (entitlements) cs.entitlements = new TextDecoder().decode(entitlements.subarray(8));
   for (const [type, blob] of blobData) {
     if (type !== 0 && !(type >= 0x1000 && type < 0x1005)) continue;
     const b = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
-    if (b.getUint32(0, false) !== 0xfade0c02) continue;
+    if (blob.length < 44 || b.getUint32(0, false) !== 0xfade0c02) {
+      unread++;
+      continue;
+    }
     const version = b.getUint32(8, false);
     const flags = b.getUint32(12, false);
     const hashOffset = b.getUint32(16, false);
@@ -227,21 +310,28 @@ function signature(slice: Uint8Array, at: number, size: number, notes: string[])
     const codeLimit = b.getUint32(32, false);
     const hashSize = b.getUint8(36);
     const hashType = b.getUint8(37);
-    const pageSize = b.getUint8(39) ? 2 ** b.getUint8(39) : 0;
-    const teamOffset = version >= 0x20200 ? b.getUint32(48, false) : 0;
-    const cstr = (o: number) => {
-      let e = o;
-      while (e < blob.length && blob[e] !== 0) e++;
-      return new TextDecoder().decode(blob.subarray(o, e));
+    const pageLog = b.getUint8(39);
+    const pageSize = pageLog ? 2 ** pageLog : 0;
+    // fields later versions added, when the blob holds them
+    const later = (since: number, o: number, words: number) => {
+      if (version < since) return 0;
+      if (blob.length >= o + 4 * words) return words === 2 ? Number(b.getBigUint64(o, false)) : b.getUint32(o, false);
+      unread++;
+      return 0;
     };
-    let verified = 0;
-    for (let i = 0; i < nCode; i++) {
-      const start = pageSize ? i * pageSize : 0;
-      const end = pageSize ? Math.min(start + pageSize, codeLimit) : codeLimit;
-      const h = hashOf(hashType, slice.subarray(start, end));
-      const want = blob.subarray(hashOffset + i * hashSize, hashOffset + (i + 1) * hashSize);
-      if (h && Buffer.compare(h.subarray(0, hashSize), Buffer.from(want)) === 0) verified++;
-    }
+    const scatter = later(0x20100, 44, 1);
+    const teamOffset = later(0x20200, 48, 1);
+    const codeLimit64 = later(0x20300, 56, 2);
+    const names = new Names(blob);
+    const r = checkPages(
+      slice,
+      blob,
+      { nCode, hashOffset, hashSize, hashType, pageLog, codeLimit },
+      scatter !== 0 || codeLimit64 !== 0,
+    );
+    if (r.verified < r.checked)
+      notes.push(`${r.checked - r.verified} of ${nCode} code pages do not match their signed hash`);
+    if (r.checked < nCode) notes.push(`${nCode - r.checked} of ${nCode} code pages could not be checked: ${r.why}`);
     // special slots count down from the hash array: -2 requirements, -5 entitlements, -7 DER
     const special: CodeDirectory["special"] = [];
     for (const [slot, blobType, name] of [
@@ -250,35 +340,45 @@ function signature(slice: Uint8Array, at: number, size: number, notes: string[])
       [7, 7, "der-entitlements"],
     ] as const) {
       if (slot > nSpecial || !blobData.has(blobType)) continue;
-      const want = blob.subarray(hashOffset - slot * hashSize, hashOffset - (slot - 1) * hashSize);
-      const h = hashOf(hashType, blobData.get(blobType)!);
-      special.push({ slot: name, matches: !!h && Buffer.compare(h.subarray(0, hashSize), Buffer.from(want)) === 0 });
+      const at = hashOffset - slot * hashSize;
+      if (HASH_SIZE[hashType] !== hashSize || at < 0 || at + hashSize > blob.length) {
+        notes.push(`the signed hash of the ${name} could not be read`);
+        continue;
+      }
+      const h = hashOf(hashType, blobData.get(blobType)!)!;
+      special.push({ slot: name, matches: h.equals(blob.subarray(at, at + hashSize)) });
     }
     cs.codeDirectories.push({
       slot: type,
       version: `0x${version.toString(16)}`,
       flags: CS_FLAGS.filter(([bit]) => flags & bit).map(([, n]) => n),
-      identifier: cstr(identOffset),
-      team: teamOffset ? cstr(teamOffset) : null,
+      identifier: names.at(identOffset),
+      team: teamOffset ? names.at(teamOffset) : null,
       hashType: HASH[hashType] ?? `type ${hashType}`,
       pageSize,
       codeLimit,
       codeSlots: nCode,
       specialSlots: nSpecial,
-      pagesVerified: verified,
+      pagesVerified: r.verified,
       special,
     });
+    if (identOffset >= blob.length || teamOffset >= blob.length) unread++;
+    notes.push(...names.notes());
   }
+  if (unread) notes.push(`${unread} blobs of the code signature could not be read whole`);
   return cs;
 }
 
-/** One thin slice (`b` is the slice's own bytes). */
-export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDetail {
+/** One thin slice (`b` is the slice's own bytes, which the end of the file can cut), or null when
+ * they do not hold a Mach-O header. */
+export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDetail | null {
+  if (b.length < 28) return null;
   const notes: string[] = [];
   const be = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const magic = be.getUint32(0, false);
   const le = magic === 0xcefaedfe || magic === 0xcffaedfe;
   const is64 = magic === 0xcffaedfe || magic === 0xfeedfacf;
+  if (!le && !is64 && magic !== 0xfeedface) return null;
   const d = be;
   const u32 = (o: number) => d.getUint32(o, le);
   const u64 = (o: number) => Number(d.getBigUint64(o, le));
@@ -293,21 +393,33 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
   };
   const loadCommands: LoadCommand[] = [];
   let signatureAt: { off: number; size: number } | null = null;
+  let short = 0;
   let o = is64 ? 32 : 28;
+  const limit = Math.min(b.length, o + sizeofcmds);
   for (let i = 0; i < ncmds; i++) {
-    if (o + 8 > b.length) {
+    if (i >= COMMAND_CAP) {
+      notes.push(`${ncmds} load commands; the first ${COMMAND_CAP} are read`);
+      break;
+    }
+    if (o + 8 > limit) {
       notes.push(`the load commands are cut after ${i} of ${ncmds}`);
       break;
     }
     const cmd = u32(o);
     const cmdsize = u32(o + 4);
-    if (cmdsize < 8 || o + cmdsize > b.length) {
+    if (cmdsize < 8 || o + cmdsize > limit) {
       notes.push(`load command ${i} has an impossible size ${cmdsize}`);
       break;
     }
     const name = LC[cmd] ?? `0x${cmd.toString(16)}`;
     const f: Record<string, string | number> = {};
     const end = o + cmdsize;
+    if (cmdsize < (COMMAND_SIZE[cmd] ?? 0)) {
+      short++;
+      loadCommands.push({ index: i, cmd: name, cmdsize, fields: f });
+      o = end;
+      continue;
+    }
     switch (cmd) {
       case 0x1:
       case 0x19:
@@ -410,6 +522,7 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
   }
   if (o - (is64 ? 32 : 28) !== sizeofcmds && !notes.length)
     notes.push(`the load commands take ${o - (is64 ? 32 : 28)} bytes; the header says ${sizeofcmds}`);
+  if (short) notes.push(`${short} load commands are too short to hold their fields, which could not be read`);
   const sig = signatureAt as { off: number; size: number } | null;
   return {
     arch,

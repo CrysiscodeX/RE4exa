@@ -10,6 +10,7 @@
 // the marker scan reads only read-only data sections, at most RUST_MARKER_CAP bytes in all.
 import { constants, inflateSync } from "node:zlib";
 import type { LayoutSlice, Region } from "./layout.ts";
+import { quote, repeatsName } from "./limits.ts";
 
 /** Most bytes the .dep-v0 document may inflate to (cargo-auditable's own reader allows 8 MiB). */
 export const RUST_INFLATE_CAP = 8 * 1024 * 1024;
@@ -72,7 +73,8 @@ export interface RustMarkers {
   rustcVersion: string | null;
   /** Each kind of Rust evidence found. */
   markers: string[];
-  /** The sections the scan read and how many bytes; complete is false when the cap cut it. */
+  /** The sections the scan read and how many bytes; complete is false when the cap or the
+   * end of the file cut it. */
   scope: { sections: string[]; bytes: number; complete: boolean };
 }
 
@@ -184,9 +186,10 @@ function valueEnd(t: string, o: number): number {
 
 /** The objects of the "packages" array of a document JSON.parse refused, up to the first that
  * does not read whole (a cut or damaged document keeps the packages before the damage). */
-function salvage(t: string, max: number): { format: number | null; packages: Json[] } {
+function salvage(t: string, max: number): { format: number | null; packages: Json[]; repeats: boolean } {
   const f = /"format"\s*:\s*(\d+)/.exec(t);
   const out: Json[] = [];
+  let repeats = false;
   const m = /"packages"\s*:\s*\[/.exec(t);
   if (m) {
     let o = m.index + m[0].length;
@@ -196,17 +199,18 @@ function salvage(t: string, max: number): { format: number | null; packages: Jso
       const e = valueEnd(t, o);
       if (e < 0) break;
       try {
-        out.push(JSON.parse(t.slice(o, e)) as Json);
+        const one = t.slice(o, e);
+        const p = JSON.parse(one) as Json;
+        out.push(p);
+        repeats ||= repeatsName(one, p);
       } catch {
         break;
       }
       o = e;
     }
   }
-  return { format: f ? Number(f[1]) : null, packages: out };
+  return { format: f ? Number(f[1]) : null, packages: out, repeats };
 }
-
-const str = (v: Json | undefined, d: string) => (typeof v === "string" ? v : d);
 
 /** The packages and edges of an inflated document, every list bounded by `caps`. */
 export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<RustDeps, "section"> {
@@ -214,8 +218,10 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
   const t = utf8.decode(text);
   let format: number | null = null;
   let raw: Json[] = [];
+  let repeats = false;
   try {
     const doc = JSON.parse(t) as Json;
+    repeats = repeatsName(t, doc);
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not an object");
     format = typeof doc.format === "number" ? doc.format : null;
     if (!Array.isArray(doc.packages)) notes.push("the .dep-v0 document has no packages list");
@@ -224,10 +230,13 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
     const s = salvage(t, caps.packages + 1);
     format = s.format;
     raw = s.packages;
+    repeats = s.repeats;
     notes.push(
       `the .dep-v0 document is not valid JSON (${(e as Error).message.slice(0, 120)}); ${raw.length} packages read before the damage`,
     );
   }
+  if (repeats)
+    notes.push("the .dep-v0 document gives a name more than once in one object; only the last entry of each is read");
   if (format === null) notes.push("the .dep-v0 document has no format version");
   if (raw.length > caps.packages) {
     notes.push(`the .dep-v0 document lists ${raw.length} packages; only the first ${caps.packages} are read`);
@@ -237,6 +246,11 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
   let edges = 0;
   let outOfRange = 0;
   let edgeCut = false;
+  let notText = 0;
+  const str = (v: Json | undefined, d: string) => {
+    if (v !== undefined && typeof v !== "string") notText++;
+    return typeof v === "string" ? v : d;
+  };
   for (let i = 0; i < raw.length; i++) {
     const p = raw[i];
     if (p === null || typeof p !== "object" || Array.isArray(p)) {
@@ -260,7 +274,7 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
       index: i,
       name: str(p.name, ""),
       version: str(p.version, ""),
-      source: typeof p.source === "string" ? p.source : p.source === undefined ? "" : JSON.stringify(p.source),
+      source: str(p.source, ""),
       kind: str(p.kind, "runtime"),
       features: Array.isArray(p.features) ? p.features.filter((x): x is string => typeof x === "string") : [],
       root: p.root === true,
@@ -269,7 +283,10 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
     });
   }
   for (const p of packages)
-    p.dependsOn = p.dependencies.map((d) => (packages[d] ? `${packages[d].name} ${packages[d].version}` : `#${d}`));
+    p.dependsOn = p.dependencies.map((d) =>
+      packages[d] ? `${quote(packages[d].name)} ${quote(packages[d].version)}` : `#${d}`,
+    );
+  if (notText) notes.push(`${notText} names, versions, sources or kinds are not text; they are left out`);
   if (outOfRange)
     notes.push(`${outOfRange} dependency indices are out of range (not a package of the list); they are left out`);
   if (edgeCut) notes.push(`the dependency edges pass the ${caps.edges}-edge cap; the rest are not read`);
@@ -334,30 +351,29 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
       break;
     }
     const n = Math.min(want, room);
-    if (n < want) scope.complete = false;
+    if (n < x.fileSize) scope.complete = false; // cut by the cap or by the end of the file
     const end = start + n;
     scope.sections.push(x.segment ? `${x.segment},${x.name}` : x.name);
     scope.bytes += n;
+    // only the section's own bytes: a search to the end of the file would run once per section
+    const held = buf.subarray(start, end);
     let hits = 0;
-    for (let at = buf.indexOf(RUSTC, start); rustc === null && at >= 0 && at < end && hits < RUSTC_HITS; hits++) {
-      const h = latin1.decode(b.subarray(at + 7, Math.min(end, at + 48)));
+    for (let at = held.indexOf(RUSTC); rustc === null && at >= 0 && hits < RUSTC_HITS; hits++) {
+      const h = latin1.decode(held.subarray(at + 7, at + 48));
       if (HEX.test(h)) rustc = h.slice(0, 40);
-      at = buf.indexOf(RUSTC, at + 1);
+      at = held.indexOf(RUSTC, at + 1);
     }
-    for (const [p, m] of PLAIN) {
-      const at = buf.indexOf(p, start, "latin1");
-      if (at >= 0 && at + p.length <= end) add(m);
-    }
+    for (const [p, m] of PLAIN) if (held.includes(p, 0, "latin1")) add(m);
     if (format === "elf" && x.name === ".comment") {
-      const at = buf.indexOf("rustc version ", start, "latin1");
-      if (at >= 0 && at < end) {
+      const at = held.indexOf("rustc version ", 0, "latin1");
+      if (at >= 0) {
         let e = at;
-        while (e < end && e - at < 256 && b[e] !== 0) e++;
-        rustcVersion = latin1.decode(b.subarray(at, e));
+        while (e < held.length && e - at < 256 && held[e] !== 0) e++;
+        rustcVersion = latin1.decode(held.subarray(at, e));
         add("rustc's version in .comment");
       }
     }
-    if (format === "wasm" && x.name === "producers" && buf.subarray(start, end).includes("rustc", 0, "latin1"))
+    if (format === "wasm" && x.name === "producers" && held.includes("rustc", 0, "latin1"))
       add("rustc in the producers section");
   }
   if (rustc) add("the rustc commit in /rustc/<commit>/ paths");

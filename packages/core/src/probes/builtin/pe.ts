@@ -2,8 +2,16 @@
 // imports, export directory, and the CLR header marker for .NET assemblies.
 
 import type { Json } from "../../evidence/jcs.ts";
-import { type AssayProbe, asciiAt, cstr, fail, NATIVE_NAME_CAP, u16, u32, u64parts } from "../util.ts";
-import { libFindings, NATIVE_CAP } from "./elf.ts";
+import { type AssayProbe, asciiAt, fail, NATIVE_NAME_CAP, u16, u32, u64parts } from "../util.ts";
+import { libFindings, NAME_BYTES, NATIVE_CAP, NativeBudget } from "./elf.ts";
+
+/** Section headers read: the Windows loader's limit, by Microsoft's PE specification. */
+const SECTIONS = 96;
+/** Longest DLL name kept, in bytes: a Windows file name has at most 255 characters. */
+const DLL_NAME_BYTES = 256;
+/** Descriptors read from each import directory. */
+const DLLS = 4096;
+const CUT = `a DLL's to ${DLL_NAME_BYTES} bytes, a function's to ${NAME_BYTES}`;
 
 const MACHINES: Record<number, string> = {
   332: "i386",
@@ -68,7 +76,7 @@ export function parsePe(b: Uint8Array): PeInfo {
   }
   const secs: { name: string; va: number; vsize: number; raw: number; rawSize: number }[] = [];
   const secBase = opt + optSize;
-  for (let i = 0; i < Math.min(nsec, 96); i++) {
+  for (let i = 0; i < Math.min(nsec, SECTIONS); i++) {
     const o = secBase + i * 40;
     const nameBytes = b.subarray(o, o + 8);
     if (nameBytes.length < 8) fail("PE: section table past end");
@@ -83,6 +91,8 @@ export function parsePe(b: Uint8Array): PeInfo {
     });
   }
   const notes: string[] = [];
+  if (nsec > SECTIONS)
+    notes.push(`exports and imports may be missing: ${nsec} sections, of which the first ${SECTIONS} were read`);
   const rva = (r: number): number => {
     if (r < 0) return -1;
     for (const s of secs) {
@@ -94,24 +104,37 @@ export function parsePe(b: Uint8Array): PeInfo {
     }
     return r < (secs[0]?.va ?? 0) && r < b.length ? r : -1;
   };
-  const str = (r: number, max = 512): string | null => {
+  const budget = new NativeBudget(b.length);
+  let cutNames = 0;
+  /** The name at a file offset, "" once the budget for names is spent. */
+  const nameAt = (o: number, max = NAME_BYTES): string => {
+    const s = budget.name(b, o, b.length, max);
+    if (!s || s.cut) cutNames++;
+    return s?.text ?? "";
+  };
+  const str = (r: number, max = NAME_BYTES): string | null => {
     const o = rva(r);
-    return o >= 0 ? cstr(b, o, max) : null;
+    return o >= 0 ? nameAt(o, max) : null;
   };
 
-  let budget = 8192;
+  let functions = 0;
+  let functionsCut = false;
   const thunks = (start: number): string[] => {
     const fns: string[] = [];
     let o = rva(start);
     if (o < 0) return fns;
-    for (let k = 0; k < 4096 && budget > 0; k++, budget--) {
+    for (; ; functions++) {
       const t = plus ? u64parts(b, o) : { hi: 0, lo: u32(b, o) };
       if (t.hi === 0 && t.lo === 0) break;
+      if (functions >= NATIVE_NAME_CAP) {
+        functionsCut = true;
+        break;
+      }
       const ordinal = plus ? (t.hi & 0x80000000) !== 0 : (t.lo & 0x80000000) !== 0;
       if (ordinal) fns.push(`#${t.lo & 0xffff}`);
       else {
         const n = rva((t.lo & 0x7fffffff) + 2);
-        fns.push(n >= 0 ? cstr(b, n, 512) : "?");
+        fns.push(n >= 0 ? nameAt(n) : "?");
       }
       o += plus ? 8 : 4;
     }
@@ -123,49 +146,62 @@ export function parsePe(b: Uint8Array): PeInfo {
   if (imp && imp.rva !== 0) {
     let o = rva(imp.rva);
     if (o < 0) notes.push("import directory not mapped");
-    for (let i = 0; o >= 0 && i < 512; i++, o += 20) {
+    let unnamed = 0;
+    for (let i = 0; o >= 0; i++, o += 20) {
       const oft = u32(b, o);
       const name = u32(b, o + 12);
       const ft = u32(b, o + 16);
       if (oft === 0 && name === 0 && ft === 0) break;
-      const dll = str(name, 256);
+      if (i >= DLLS) {
+        notes.push(`import directory: more than ${DLLS} DLLs; the first ${DLLS} were read`);
+        break;
+      }
+      const dll = str(name, DLL_NAME_BYTES);
       if (dll === null) {
-        notes.push(`import descriptor ${i} has an unmapped name`);
+        unnamed++;
         continue;
       }
       imports.push({ dll, functions: thunks(oft || ft) });
     }
+    if (unnamed) notes.push(`import directory: ${unnamed} descriptors have an unmapped name`);
   }
   const delay = dirs[13];
   if (delay && delay.rva !== 0) {
     let o = rva(delay.rva);
     const base = imageBase.hi === 0 ? imageBase.lo : 0;
-    for (let i = 0; o >= 0 && i < 256; i++, o += 32) {
+    for (let i = 0; o >= 0; i++, o += 32) {
       const attrs = u32(b, o);
       const name = u32(b, o + 4);
       const intRva = u32(b, o + 16);
       if (attrs === 0 && name === 0 && intRva === 0) break;
+      if (i >= DLLS) {
+        notes.push(`import directory for delay loading: more than ${DLLS} DLLs; the first ${DLLS} were read`);
+        break;
+      }
       const fix = (v: number) => (attrs & 1 ? v : v - base);
-      const dll = str(fix(name), 256);
+      const dll = str(fix(name), DLL_NAME_BYTES);
       if (dll !== null) imports.push({ dll, functions: intRva ? thunks(fix(intRva)) : [], delay: true });
     }
   }
-  if (budget <= 0) notes.push("import function cap reached");
+  if (functionsCut) notes.push(`import function cap reached: the first ${NATIVE_NAME_CAP} were read`);
+  if (cutNames) notes.push(`import names: ${cutNames} are cut (${CUT}) or missing`);
+  cutNames = 0;
 
   const exportsOut: PeInfo["exports"] = { dll: null, count: 0, names: [] };
   const exp = dirs[0];
   if (exp && exp.rva !== 0) {
     const o = rva(exp.rva);
     if (o >= 0) {
-      exportsOut.dll = str(u32(b, o + 12), 256);
+      exportsOut.dll = str(u32(b, o + 12), DLL_NAME_BYTES);
       const nNames = u32(b, o + 24);
       const namesRva = u32(b, o + 32);
       exportsOut.count = nNames;
       const no = rva(namesRva);
       for (let i = 0; no >= 0 && i < Math.min(nNames, NATIVE_NAME_CAP); i++) {
-        const s = str(u32(b, no + i * 4), 512);
+        const s = str(u32(b, no + i * 4));
         if (s !== null) exportsOut.names.push(s);
       }
+      if (cutNames) notes.push(`export names: ${cutNames} are cut (${CUT}) or missing`);
     } else notes.push("export directory not mapped");
   }
   const markers: string[] = [];
@@ -189,7 +225,7 @@ export function parsePe(b: Uint8Array): PeInfo {
 
 export const peInfo: AssayProbe = {
   id: "pe.info",
-  version: "2", // 2: export names kept up to NATIVE_NAME_CAP, so large libraries can be verified
+  version: "3", // 3: every limit reached is a limitation; up to NATIVE_NAME_CAP functions
   predicate: "pe.info",
   summary: "PE machine, subsystem, timestamp, sections, imported DLLs and functions, exports, .NET marker",
   appliesTo: (i) => i.format === "pe",

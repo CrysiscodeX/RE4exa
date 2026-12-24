@@ -3,6 +3,17 @@
 // AArch64 BTI/PAC), the Go build ID, and FDO packaging metadata. Checked against llvm-readobj
 // --notes (bench/oracle/notes.json).
 import type { LayoutSlice } from "./layout.ts";
+import { budget, capNotes, NAME_CAP, Names, quote } from "./limits.ts";
+
+/** Most notes listed. */
+const NOTES_CAP = 100_000;
+/** What is left of the bounds, over every section: sections can overlap, and then a note is read
+ * once for each. */
+interface Room {
+  bytes: number;
+  notes: number;
+  names: Names;
+}
 
 export interface Note {
   /** The section that holds it, or "PT_NOTE" for a segment-only file. */
@@ -67,11 +78,21 @@ function properties(d: DataView, is64: boolean): { type: string; values: string[
 }
 
 /** Notes in [start, start+size) of the file. */
-function parse(b: Uint8Array, start: number, size: number, where: string, le: boolean, is64: boolean): Note[] {
+function parse(
+  b: Uint8Array,
+  start: number,
+  size: number,
+  where: string,
+  le: boolean,
+  is64: boolean,
+  unread: string[],
+  room: Room,
+): Note[] {
   const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const out: Note[] = [];
   let o = start;
   const end = Math.min(b.length, start + size);
+  if (start + size > b.length) unread.push(`${quote(where)} runs past the end of the file`);
   while (o + 12 <= end) {
     const namesz = d.getUint32(o, le);
     const descsz = d.getUint32(o + 4, le);
@@ -79,13 +100,25 @@ function parse(b: Uint8Array, start: number, size: number, where: string, le: bo
     const nameAt = o + 12;
     // the property note is 8-aligned in 64-bit files; other notes are 4-aligned
     const descAt = nameAt + Math.ceil(namesz / 4) * 4;
-    if (descAt + descsz > end) break;
+    if (descAt + descsz > end) {
+      unread.push(`the note at ${o} in ${quote(where)} runs past its end; it and what follows could not be read`);
+      break;
+    }
+    room.bytes -= descAt + descsz - o;
+    if (room.bytes < 0 || room.notes-- <= 0) {
+      unread.push(
+        `the notes of ${quote(where)} from ${o} on were not read: ${NOTES_CAP} notes, or more than the file holds`,
+      );
+      break;
+    }
     let owner = "";
-    for (let i = 0; i < namesz && b[nameAt + i] !== 0; i++) owner += String.fromCharCode(b[nameAt + i]!);
+    for (let i = 0; i < Math.min(namesz, NAME_CAP + 1) && b[nameAt + i] !== 0; i++)
+      owner += String.fromCharCode(b[nameAt + i]!);
+    owner = room.names.keep(owner);
     const desc = b.subarray(descAt, descAt + descsz);
     const dd = new DataView(desc.buffer, desc.byteOffset, desc.byteLength);
     const note: Note = {
-      in: where,
+      in: room.names.keep(where),
       offset: o,
       owner,
       type,
@@ -118,12 +151,17 @@ function parse(b: Uint8Array, start: number, size: number, where: string, le: bo
   return out;
 }
 
-export function elfNotes(b: Uint8Array, s: LayoutSlice): Note[] {
+/** The file's notes, and what of them could not be read. */
+export function elfNotes(b: Uint8Array, s: LayoutSlice): { notes: Note[]; unread: string[] } {
+  const unread = [...s.notes];
   const le = b[5] !== 2;
   const is64 = b[4] === 2;
   const secs = s.sections.filter((x) => x.type === 7 && x.offset !== null);
-  if (secs.length) return secs.flatMap((x) => parse(b, x.offset!, x.fileSize, x.name, le, is64));
-  return s.segments
-    .filter((g) => g.type === 4 && g.offset !== null)
-    .flatMap((g) => parse(b, g.offset!, g.fileSize, "PT_NOTE", le, is64));
+  const room = { bytes: budget(b.length), notes: NOTES_CAP, names: new Names(b) };
+  const notes = secs.length
+    ? secs.flatMap((x) => parse(b, x.offset!, x.fileSize, x.name, le, is64, unread, room))
+    : s.segments
+        .filter((g) => g.type === 4 && g.offset !== null)
+        .flatMap((g) => parse(b, g.offset!, g.fileSize, "PT_NOTE", le, is64, unread, room));
+  return { notes, unread: capNotes([...unread, ...room.names.notes()]) };
 }
