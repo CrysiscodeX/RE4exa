@@ -1,8 +1,8 @@
-# Temporary. This workflow reports and does not judge: its survey step has continue-on-error, so a
+# Temporary. This workflow reports and does not judge: its last three steps have continue-on-error, so a
 # difference leaves it green. It is removed, with .github/mac-survey, when the comparison becomes a
 # test of the macOS lane in reax.yml. The code it asks is this commit's with code.patch applied: the
-# reader fixes that are under review (M6), so that the Mac is asked about the code that is to land.
-# .github/mac-survey/mac-survey.ts compares reax's answers about the Mac's own programs, the developer
+# reader fixes and the comparison that are to land next (M6 and M7).
+# apps/reax/scripts/mac-survey.ts compares reax's answers about the Mac's own programs, the developer
 # tools and files it builds there with lipo, otool, nm, dyld_info, objdump and codesign. Read its
 # output in the log or in the artifact. Only first-party actions, pinned by commit, as in reax.yml.
 name: mac-survey
@@ -21,7 +21,7 @@ defaults:
 jobs:
   survey:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Check out this commit
         working-directory: .
@@ -39,22 +39,30 @@ jobs:
       - name: Install (workspace root)
         working-directory: .
         run: npm ci --ignore-scripts
-      - name: Put the survey and the code under review in place
+      - name: Put the code under review in place
         working-directory: .
-        run: |
-          git apply .github/mac-survey/code.patch
-          cp .github/mac-survey/mac-survey.ts .github/mac-survey/mac-compare.ts .github/mac-survey/mac-files.ts apps/reax/scripts/
-          cp .github/mac-survey/mac-tools.ts apps/reax/test/
+        run: git apply .github/mac-survey/code.patch
       - name: The survey (it reports; a difference does not fail this job)
         continue-on-error: true
         # bash, for pipefail: the step shows the survey's exit code, not tee's
         shell: bash
         run: |
           mkdir -p reports
-          node --conditions=source --disable-warning=ExperimentalWarning scripts/mac-survey.ts --samples 2>&1 | tee reports/mac-survey.txt
+          node --conditions=source --disable-warning=ExperimentalWarning scripts/mac-survey.ts 2>&1 | tee reports/mac-survey.txt
+      - name: The test that is to run in the macOS lane (it reports; a failure does not fail this job)
+        continue-on-error: true
+        shell: bash
+        env:
+          REAX_MAC_SYSTEM: "1"
+        run: |
+          node ../../scripts/with-source.mjs node --test --test-timeout=600000 --disable-warning=ExperimentalWarning test/mac-system.test.ts 2>&1 | tee reports/mac-system.txt
+      - name: What reax calls ordinary files of a Mac, beside macOS's own file(1) (it reports only)
+        continue-on-error: true
+        shell: bash
+        run: node --disable-warning=ExperimentalWarning ../../.github/mac-survey/mac-kinds.ts 2>&1 | tee reports/mac-kinds.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: mac-survey
-          path: apps/reax/reports/mac-survey.txt
+          path: apps/reax/reports/*.txt
           if-no-files-found: error
