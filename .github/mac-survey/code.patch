@@ -1,3 +1,18 @@
+diff --git a/apps/assay/README.md b/apps/assay/README.md
+index a2afc42..65bd7a1 100644
+--- a/apps/assay/README.md
++++ b/apps/assay/README.md
+@@ -139,8 +139,8 @@ Two agent reviewers scored commit `9373f4d` against RQS-2030 (agent-harness prof
+ | Platform | CI | Notes |
+ |---|---|---|
+ | Linux x64 (Ubuntu 24.04) | full check: tests with coverage, browser end-to-end, benchmark gates, install rehearsal | primary |
+-| macOS 14 (arm64) | unit and integration tests | signed-in terminal login uses node-pty |
+-| Windows Server 2022 | unit and integration tests | external-tool probes that need POSIX tools report "not available" |
++| macOS 15 (arm64 and x64) | unit and integration tests | signed-in terminal login uses node-pty |
++| Windows Server 2025 | unit and integration tests | external-tool probes that need POSIX tools report "not available" |
+ 
+ Node 24.15 or later. The browser interface is tested in Chromium only.
+ 
 diff --git a/apps/assay/docs/capabilities.json b/apps/assay/docs/capabilities.json
 index ce1cd8e..6537a55 100644
 --- a/apps/assay/docs/capabilities.json
@@ -1616,6 +1631,19 @@ index f2d922a..c16da85 100644
  
  ## 8. What reax does not do yet
  
+diff --git a/apps/reax/docs/decisions/0001-ledger-format-and-computed-status.md b/apps/reax/docs/decisions/0001-ledger-format-and-computed-status.md
+index 065bb08..dc4ba47 100644
+--- a/apps/reax/docs/decisions/0001-ledger-format-and-computed-status.md
++++ b/apps/reax/docs/decisions/0001-ledger-format-and-computed-status.md
+@@ -43,7 +43,7 @@ status into the ledger, with a drift check in CI and a committed `docs/parity.md
+ - Limitation rows carry `phase: null` until triaged, and the report counts triaged rows, so an
+   untriaged register is visible rather than silently ungated.
+ - Locally, `npm run test:lane` writes only this platform's report, so every row stays `partial`;
+-  only CI, with all three lanes, can mark a row covered.
++  only CI, with a lane of each platform, can mark a row covered.
+ 
+ ## Amendment (W2-3, D-30 and D-33): deferred platforms
+ 
 diff --git a/apps/reax/docs/decisions/0007-daemon.md b/apps/reax/docs/decisions/0007-daemon.md
 index 16d4ba0..d3b0369 100644
 --- a/apps/reax/docs/decisions/0007-daemon.md
@@ -1658,7 +1686,7 @@ index 87d5cc5..e9d2496 100644
    for the user's own first run.
  - **Waiting for the user:** D-61, what may hold the 0.1.0 release.
 diff --git a/apps/reax/docs/implementation/BREADTH-COVERAGE.md b/apps/reax/docs/implementation/BREADTH-COVERAGE.md
-index 0ddb984..3867eeb 100644
+index 0ddb984..d3f2570 100644
 --- a/apps/reax/docs/implementation/BREADTH-COVERAGE.md
 +++ b/apps/reax/docs/implementation/BREADTH-COVERAGE.md
 @@ -303,8 +303,8 @@ the fixtures job and the parity job, unless another run is named.
@@ -1677,7 +1705,7 @@ index 0ddb984..3867eeb 100644
      and REA-C39 are owned by SNAP and PROC;
    - MCP over stdio exists as `reax mcp`, without the daemon (0.1.0's M1, `RX-MCP/*`: reviewed, CI
 -    pending); REA-C01 stays untagged. `tools/list` is 15,955 of 16,384 bytes;
-+    green on `85debf3`); REA-C01 stays untagged. `tools/list` is 16,259 of 16,384 bytes;
++    green on `85debf3`); REA-C01 stays untagged. `tools/list` is 16,262 of 16,384 bytes;
    - the daemon does not own `pm.db` (D-23's reopen trigger untouched);
    - Windows: no ACL on the token file or pipe (D-25); SR-9 open;
    - the other follow-ups in EXECUTION-STATE.
@@ -1695,7 +1723,7 @@ index e1a84b2..92ae0ac 100644
  
  Open weak points by severity: degrades 150, cosmetic 32, blocks 41. Security review notes: 15 (status in `docs/review-notes.md`).
 diff --git a/apps/reax/docs/implementation/EXECUTION-STATE.md b/apps/reax/docs/implementation/EXECUTION-STATE.md
-index 6a305d7..aac2f85 100644
+index 6a305d7..2dbb469 100644
 --- a/apps/reax/docs/implementation/EXECUTION-STATE.md
 +++ b/apps/reax/docs/implementation/EXECUTION-STATE.md
 @@ -73,7 +73,7 @@ The single list of every open follow-up and advisory, gathered from the **Done**
@@ -1703,7 +1731,7 @@ index 6a305d7..aac2f85 100644
  - **The 0.1.0 milestone (added 2026-12-24):**
    - **MCP:**
 -    - `tools/list` has 429 bytes left of 16,384 (15,955 with 21 tools);
-+    - `tools/list` has 125 bytes left of 16,384 (16,259 with 21 tools);
++    - `tools/list` has 122 bytes left of 16,384 (16,262 with 21 tools);
      - `inventory.model` and `read.entropy` have parts that no argument narrows;
      - each page repeats the part that does not page (`inventory.go` with many dependencies);
      - cancelling a running call saves no work: `session.index` checks, but the cancellation is read
@@ -1801,13 +1829,13 @@ index 6a305d7..aac2f85 100644
  
 -`tools/list` is 15,955 bytes with 21 tools (measured 2026-12-24 in the working tree), against the
 -limit of 16,384. `docs/tools.json` now holds that same list, one tool per operation.
-+`tools/list` is 16,259 bytes with 21 tools (measured 2026-12-24 in the tree that lands M6 and M7),
++`tools/list` is 16,262 bytes with 21 tools (measured 2026-12-25 in the tree that lands M6 and M7),
 +against the limit of 16,384. `docs/tools.json` now holds that same list, one tool per operation.
  
  ## Blocked
  - **PE certificates (`inspect_pe_certificates`):** none of the four PE files in the LearnHarness
 diff --git a/apps/reax/docs/implementation/FULL-IMPLEMENTATION.md b/apps/reax/docs/implementation/FULL-IMPLEMENTATION.md
-index 46c2488..f7fcc39 100644
+index 46c2488..868fe96 100644
 --- a/apps/reax/docs/implementation/FULL-IMPLEMENTATION.md
 +++ b/apps/reax/docs/implementation/FULL-IMPLEMENTATION.md
 @@ -28,15 +28,22 @@ sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses
@@ -1821,10 +1849,10 @@ index 46c2488..f7fcc39 100644
 +  Windows; the user's first run will be the first. While it was built, its answers about ordinary
 +  files were compared with independent tools: 300 Linux programs and libraries with GNU's `readelf`,
 +  25 Windows files (18 of them from two npm packages, 7 small test programs) with `pefile`, and 364
-+  files on a real Mac, most of them macOS's own programs, with Apple's tools. The function addresses
-+  of 15 Go programs, and of a small one built with nine versions of Go, were compared with Go's own
-+  `nm`. What this found wrong is fixed, except what `EXECUTION-STATE.md` lists under **Open
-+  follow-ups**.
++  files on a Mac with an Apple chip and 324 on an Intel Mac, most of them macOS's own programs, with
++  Apple's tools. The function addresses of 15 Go programs, and of a small one built with nine versions
++  of Go, were compared with Go's own `nm`. What this found wrong is fixed, except what
++  `EXECUTION-STATE.md` lists under **Open follow-ups**.
  - **"Partial" is common.** It means that part of the file was not read or not listed, and
    `limitations` says which part. Often it is harmless: `inventory.native` shows 200 names per list
 -  unless asked for more, so about a quarter of real Linux programs and libraries come out partial (of
@@ -1846,8 +1874,8 @@ index 46c2488..f7fcc39 100644
 -- **Tool list size:** 15,955 of 16,384 bytes with 21 tools, measured 2026-12-24 (the limit is in
 -  `src/mcp/catalog.ts`). An average tool takes about 760 bytes and 429 are left, so **the next new
 -  tool probably does not fit**. The choices are shorter descriptions, fewer tools with an
-+- **Tool list size:** 16,259 of 16,384 bytes with 21 tools, measured 2026-12-24 (the limit is in
-+  `src/mcp/catalog.ts`). An average tool takes about 770 bytes and 125 are left, so **the next new
++- **Tool list size:** 16,262 of 16,384 bytes with 21 tools, measured 2026-12-25 (the limit is in
++  `src/mcp/catalog.ts`). An average tool takes about 770 bytes and 122 are left, so **the next new
 +  tool does not fit**. The choices are shorter descriptions, fewer tools with an
    `operation` argument, or a larger limit. Settle it before MOB or COD adds tools (D-57 says to
    reopen the question at this point).
@@ -38577,10 +38605,10 @@ index 9f22f95..4b71711 100644
        out.push("| Argument | Type | Required | Default | Meaning |", "|---|---|---|---|---|");
 diff --git a/apps/reax/scripts/mac-compare.ts b/apps/reax/scripts/mac-compare.ts
 new file mode 100644
-index 0000000..d4458f5
+index 0000000..5b1fd8a
 --- /dev/null
 +++ b/apps/reax/scripts/mac-compare.ts
-@@ -0,0 +1,1195 @@
+@@ -0,0 +1,1199 @@
 +// reax's public answers about one Mach-O file against what the tools say of it (test/mac-tools.ts).
 +// The rules are Apple's headers' (mach-o/loader.h, mach-o/nlist.h) applied to the tools' numbers; how
 +// nm's letters map to reax's words is in symbolRow().
@@ -39529,6 +39557,10 @@ index 0000000..d4458f5
 +  return { seg, sec, offset };
 +}
 +
++/** The sections whose bytes are not where their segment puts them, as some are in an object file of Go's linker. */
++const moved = (l: Load) =>
++  l.sections.filter((x) => x.size > 0 && inFile(x) && placeOf(l, x.addr, false).offset !== x.offset);
++
 +/** Why an address cannot be named after the symbol below it: a symbol says what an address is only in
 + * its own section, or in the same segment before the sections (the Mach header). Null when it can. */
 +export function misplaced(l: Load, a: bigint, symbol: bigint): string | null {
@@ -39557,9 +39589,8 @@ index 0000000..d4458f5
 +  for (const e of evenly(placed, 3)) out.push(e.value + 3n);
 +  const end = l.segments.map((s) => s.addr + BigInt(s.size)).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))[0] ?? 0n;
 +  const text = l.segments.find((s) => s.name === "__TEXT");
-+  const moved = l.sections.filter((x) => x.size > 0 && inFile(x) && placeOf(l, x.addr, false).offset !== x.offset);
 +  const always = [0x10n, end, end + 0x1000n, 0xfffffffffffffff0n, ...(text ? [text.addr] : [])];
-+  always.push(...evenly(moved, 2).map((x) => x.addr));
++  always.push(...evenly(moved(l), 2).map((x) => x.addr));
 +  const some = evenly(
 +    [...new Set(out)].filter((a) => !always.includes(a)),
 +    LOOKUPS - always.length,
@@ -39581,8 +39612,9 @@ index 0000000..d4458f5
 +  }
 +  const [{ filetype }, [l, entries]] = all.value;
 +  const { base } = facts;
++  const apart = filetype === "DSYM" || (filetype === "OBJECT" && moved(l).length > 0);
 +  const placeAt = (a: bigint) => {
-+    const { offset, ...place } = placeOf(l, a, filetype === "DSYM");
++    const { offset, ...place } = placeOf(l, a, apart);
 +    return { ...place, offset: offset === null ? null : base + offset };
 +  };
 +  const counts = { name: 0, address: 0, map: 0 };
@@ -42330,7 +42362,7 @@ index 0c8e8c2..b8ac92f 100644
  
    function request(id: Id, method: string, params: Record<string, unknown>): Opened {
 diff --git a/apps/reax/src/ops/formats.ts b/apps/reax/src/ops/formats.ts
-index 8c6f145..8441fab 100644
+index 8c6f145..54e5a1f 100644
 --- a/apps/reax/src/ops/formats.ts
 +++ b/apps/reax/src/ops/formats.ts
 @@ -7,7 +7,7 @@ import "../errors.ts";
@@ -42390,9 +42422,17 @@ index 8c6f145..8441fab 100644
    input: {
      type: "object",
      properties: {
-@@ -317,19 +320,23 @@ export const inventoryGo: Operation = {
+@@ -316,22 +319,33 @@ export const inventoryGo: Operation = {
+     const outside = pastEnd(s.sections.length ? s.sections : s.segments, f.bytes.length);
      if (outside)
        limitations.push(`${outside} sections or segments run past the end of the file and could not be searched`);
++    // no section of a PE file is named after what Go keeps in it, so only its bytes tell a Go program from another
++    const code = go || f.format !== "pe" ? [] : s.sections.filter((x) => x.perms?.[2] === "x" && x.size > 0);
++    const unsearched = code.length > 0 && code.every((x) => x.offset === null || x.fileSize === 0);
++    if (unsearched)
++      limitations.push(
++        "the program's code and data have no bytes in this file, so it was not searched for Go's build information and function table",
++      );
      if (go && !buildInfo) limitations.push("no build information (Go before 1.13, or removed)");
 -    if (go && !fns) limitations.push("no pclntab found: functions are not listed");
 +    if (buildInfo?.goVersion === null) limitations.push("build information is there, but it names no Go version");
@@ -42415,8 +42455,11 @@ index 8c6f145..8441fab 100644
 -            ...p.items.map((x) => `  ${x.entry}  ${x.name}`),
 +            ...p.items.map((x) => `  ${x.entry ?? "-"}  ${x.name}`),
            ].join("\n")
-         : `${f.rel}: not a Go binary (no build information and no pclntab)`,
+-        : `${f.rel}: not a Go binary (no build information and no pclntab)`,
++        : `${f.rel}: ${unsearched ? "not known to be" : "not"} a Go binary (no build information and no pclntab)`,
        coverage: limitations.length ? "partial" : "complete",
+       limitations: capNotes(limitations),
+     };
 diff --git a/apps/reax/src/ops/layout.ts b/apps/reax/src/ops/layout.ts
 index 84df106..e256b1a 100644
 --- a/apps/reax/src/ops/layout.ts
@@ -42936,7 +42979,7 @@ index 288445f..0faa4bf 100644
  
  /** runUnbudgeted, with the result within the budget. */
 diff --git a/apps/reax/src/ops/rust.ts b/apps/reax/src/ops/rust.ts
-index 03f95c1..3a40b23 100644
+index 03f95c1..d3e8c5d 100644
 --- a/apps/reax/src/ops/rust.ts
 +++ b/apps/reax/src/ops/rust.ts
 @@ -30,6 +30,9 @@ const ALL = ["linux", "darwin", "win32"] as const;
@@ -42961,7 +43004,7 @@ index 03f95c1..3a40b23 100644
 +        `${pre}the read-only data (${names.slice(0, NAMED_CAP).map(quote).join(", ")}${more > 0 ? `, and ${more} more` : ""}) has no bytes in this file, so it was not searched for Rust's marks`,
 +      );
 +    }
-+    if (!m.scope.complete && m.scope.sections.length && !m.rustc && !d)
++    if (m.cut && m.scope.sections.length && !m.rustc && !d)
        limitations.push(
          m.scope.bytes < caps.markers
            ? `${pre}read-only data runs past the end of the file; the marker scan could not read it whole`
@@ -42970,7 +43013,7 @@ index 03f95c1..3a40b23 100644
              `  [${x.index}] ${x.name} ${x.version} (${x.source}${x.kind !== "runtime" ? `, ${x.kind}` : ""}${x.root ? ", root" : ""})${x.features.length ? ` features ${x.features.join(",")}` : ""}${x.dependsOn.length ? ` -> ${x.dependsOn.join(", ")}` : ""}`,
          ),
 -        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || "no read-only data"} (${s.scope.bytes} bytes${s.scope.complete ? "" : ", cut"})`).join("; ") || `no sections (${format})`}`,
-+        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || (s.scope.complete ? "no read-only data" : "read-only data without bytes in this file")} (${s.scope.bytes} bytes${s.scope.complete || !s.scope.sections.length ? "" : ", cut"})`).join("; ") || `no sections (${format})`}`,
++        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || (s.scope.complete ? "no read-only data" : "read-only data without bytes in this file")} (${s.scope.bytes} bytes${s.scope.complete || !s.scope.sections.length ? "" : ", not all of the read-only data"})`).join("; ") || `no sections (${format})`}`,
        ].join("\n"),
        coverage: limitations.length ? "partial" : "complete",
        limitations,
@@ -44379,7 +44422,7 @@ index cfd1e97..d33c480 100644
 +  return { funcs, version: t.version, unread: [...unread, ...names.notes()] };
  }
 diff --git a/apps/reax/src/readers/layout.ts b/apps/reax/src/readers/layout.ts
-index 487c09b..9fbf73e 100644
+index 487c09b..c203354 100644
 --- a/apps/reax/src/readers/layout.ts
 +++ b/apps/reax/src/readers/layout.ts
 @@ -2,10 +2,11 @@
@@ -44600,7 +44643,7 @@ index 487c09b..9fbf73e 100644
  }
  
  // ------------------------------------------------------------------------------------------ wasm
-@@ -715,53 +759,191 @@ export function rvaToOffset(s: LayoutSlice): (rva: number) => number | null {
+@@ -715,53 +759,197 @@ export function rvaToOffset(s: LayoutSlice): (rva: number) => number | null {
    };
  }
  
@@ -44644,7 +44687,8 @@ index 487c09b..9fbf73e 100644
 +
 +/** Of these segments, those of which the file keeps only some sections, as a file with only the debug information of a
 + * program does: a section that starts in the segment has its first byte elsewhere than the segment would put it, or has
-+ * none in the file where the segment would have one. */
++ * none in the file where the segment would have one. Of an ELF file this is asked only when it holds the bytes of no
++ * loaded section but its notes. */
 +function partlyKept(segments: readonly Region[], sections: ReturnType<typeof sectionsOf>): Set<Region> {
 +  /** The start of a section, and what to add to its addresses for their offsets, null when it has no bytes in the
 +   * file. All from index `since` up to this one have the same `shift`: the sections in a segment are compared with it
@@ -44707,14 +44751,19 @@ index 487c09b..9fbf73e 100644
 +
 +/** Where the addresses of a slice are: the region that loads one, and its offset in the file, null without bytes there.
 + * The region's own place gives the offset, except in a segment of which the file keeps only some sections: there it is
-+ * that of the first section with bytes that has the address, which is given too. */
++ * that of the first section with bytes that has the address, which is given too. An ELF file has such segments only when
++ * it holds the bytes of no loaded section, notes not counted: in any other a section header may name a copy of its
++ * bytes, or .bss may lie before .data, and the program is still loaded as its segments say. */
 +function placeFinder(
 +  s: LayoutSlice,
 +): (addr: bigint) => { offset: number | null; region: Region; section: Region | null } | null {
 +  const regions = loads(s);
 +  const loading = regionFinder(regions, (g) => g.size);
 +  const sections = sectionsOf(s);
-+  const partly = s.segments.length ? partlyKept(regions, sections) : new Set<Region>();
++  // an ELF section names no segment, one of a Mach-O file always does
++  const holds = (x: Region) => x.segment === null && hasAddress(x) && x.offset !== null && x.size > 0 && x.fileSize > 0;
++  const program = s.sections.some((x) => holds(x) && x.kind !== "SHT_NOTE");
++  const partly = s.segments.length && !program ? partlyKept(regions, sections) : new Set<Region>();
 +  const finders = new Map<readonly Region[], typeof loading>();
 +  for (const list of new Set([...partly].map(sections)))
 +    finders.set(
@@ -45804,7 +45853,7 @@ index 0000000..5b52e19
 +  };
 +}
 diff --git a/apps/reax/src/readers/rust.ts b/apps/reax/src/readers/rust.ts
-index dfa4024..dbe735f 100644
+index dfa4024..32c2a70 100644
 --- a/apps/reax/src/readers/rust.ts
 +++ b/apps/reax/src/readers/rust.ts
 @@ -10,7 +10,7 @@
@@ -45826,20 +45875,24 @@ index dfa4024..dbe735f 100644
    format: number | null;
    packages: RustPackage[];
    edges: number;
-@@ -74,8 +75,11 @@ export interface RustMarkers {
+@@ -73,9 +74,14 @@ export interface RustMarkers {
+   rustcVersion: string | null;
    /** Each kind of Rust evidence found. */
    markers: string[];
-   /** The sections the scan read and how many bytes; complete is false when the cap or the
+-  /** The sections the scan read and how many bytes; complete is false when the cap or the
 -   * end of the file cut it. */
-+   * end of the file cut it, and when it read nothing because of `absent`. */
++  /** The sections the scan read and how many bytes; complete is false when it was `cut`, and when there are
++   * sections in `absent`. */
    scope: { sections: string[]; bytes: number; complete: boolean };
-+  /** Where the scan read no byte, the sections it is for that have a size and no bytes in this file: one with only a
-+   * program's debug information lists the sections of the program. */
++  /** True when the cap or the end of the file cut the scan. */
++  cut: boolean;
++  /** The sections the scan is for that have a size and no bytes in this file: one with only a program's debug
++   * information lists the sections of the program. Empty when the scan read others and there is a mark. */
 +  absent: string[];
  }
  
  const latin1 = new TextDecoder("latin1");
-@@ -162,82 +166,76 @@ export function inflateDeps(z: Uint8Array, cap: number): { text: Uint8Array | nu
+@@ -162,82 +168,76 @@ export function inflateDeps(z: Uint8Array, cap: number): { text: Uint8Array | nu
  
  type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
  
@@ -45974,7 +46027,7 @@ index dfa4024..dbe735f 100644
    if (raw.length > caps.packages) {
      notes.push(`the .dep-v0 document lists ${raw.length} packages; only the first ${caps.packages} are read`);
      raw = raw.slice(0, caps.packages);
-@@ -246,10 +244,16 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
+@@ -246,10 +246,16 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
    let edges = 0;
    let outOfRange = 0;
    let edgeCut = false;
@@ -45995,7 +46048,7 @@ index dfa4024..dbe735f 100644
    };
    for (let i = 0; i < raw.length; i++) {
      const p = raw[i];
-@@ -258,25 +262,35 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
+@@ -258,25 +264,35 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
        break;
      }
      const deps: number[] = [];
@@ -46038,7 +46091,7 @@ index dfa4024..dbe735f 100644
        root: p.root === true,
        dependencies: deps,
        dependsOn: [],
-@@ -286,11 +300,14 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
+@@ -286,11 +302,14 @@ export function parseDeps(text: Uint8Array, caps: RustCaps = RUST_CAPS): Omit<Ru
      p.dependsOn = p.dependencies.map((d) =>
        packages[d] ? `${quote(packages[d].name)} ${quote(packages[d].version)}` : `#${d}`,
      );
@@ -46055,7 +46108,16 @@ index dfa4024..dbe735f 100644
  }
  
  /** The .dep-v0 data of one slice, or null when it has none. Never throws on damage. */
-@@ -311,7 +328,6 @@ export function rustDeps(b: Uint8Array, s: LayoutSlice, format: string, caps: Ru
+@@ -302,6 +321,8 @@ export function rustDeps(b: Uint8Array, s: LayoutSlice, format: string, caps: Ru
+     offset: sec.offset,
+     size: sec.size,
+   };
++  // nothing was read, and why is said: there is no stream or document to say more of
++  if (!sec.bytes.length && sec.notes.length) return { section, format: null, packages: [], edges: 0, notes: sec.notes };
+   const inf = inflateDeps(sec.bytes, caps.inflate);
+   if (!inf.text) return { section, format: null, packages: [], edges: 0, notes: [...sec.notes, ...inf.notes] };
+   const d = parseDeps(inf.text, caps);
+@@ -311,7 +332,6 @@ export function rustDeps(b: Uint8Array, s: LayoutSlice, format: string, caps: Ru
  /** The read-only data sections where the toolchain's strings live, by format. */
  function markerSections(s: LayoutSlice, format: string): Region[] {
    return s.sections.filter((x) => {
@@ -46063,7 +46125,7 @@ index dfa4024..dbe735f 100644
      if (format === "elf") return x.name.startsWith(".rodata") || x.name === ".comment" || x.name === ".rustc";
      if (format === "pe") return x.name === ".rdata";
      if (format === "macho" || format === "macho-fat")
-@@ -342,8 +358,14 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
+@@ -342,8 +362,14 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
    let rustcVersion: string | null = null;
    const scope = { sections: [] as string[], bytes: 0, complete: true };
    const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
@@ -46079,7 +46141,7 @@ index dfa4024..dbe735f 100644
      const want = Math.min(x.fileSize, Math.max(0, b.length - start));
      const room = cap - scope.bytes;
      if (room <= 0) {
-@@ -353,7 +375,7 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
+@@ -353,7 +379,7 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
      const n = Math.min(want, room);
      if (n < x.fileSize) scope.complete = false; // cut by the cap or by the end of the file
      const end = start + n;
@@ -46088,14 +46150,15 @@ index dfa4024..dbe735f 100644
      scope.bytes += n;
      // only the section's own bytes: a search to the end of the file would run once per section
      const held = buf.subarray(start, end);
-@@ -377,5 +399,7 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
+@@ -377,5 +403,8 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
        add("rustc in the producers section");
    }
    if (rustc) add("the rustc commit in /rustc/<commit>/ paths");
 -  return { rustc, rustcVersion, markers, scope };
-+  if (scope.bytes) absent.length = 0;
++  const cut = !scope.complete;
++  if (scope.bytes && markers.length) absent.length = 0;
 +  if (absent.length) scope.complete = false;
-+  return { rustc, rustcVersion, markers, scope, absent };
++  return { rustc, rustcVersion, markers, scope, cut, absent };
  }
 diff --git a/apps/reax/src/readers/symbols.ts b/apps/reax/src/readers/symbols.ts
 index 4a87159..9044b48 100644
@@ -47156,10 +47219,10 @@ index 4a87159..9044b48 100644
        });
 diff --git a/apps/reax/src/readers/unread.ts b/apps/reax/src/readers/unread.ts
 new file mode 100644
-index 0000000..dd68f29
+index 0000000..e5f1d1b
 --- /dev/null
 +++ b/apps/reax/src/readers/unread.ts
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,112 @@
 +// Tables that say where functions start and that the symbol reader does not read: the unwind tables of a
 +// Mach-O file, the compressed symbol table and ARM's unwind table of an ELF file, and Go's own function
 +// table. Where no table that is read lists a file's functions, the result names these and is partial. Which
@@ -47264,11 +47327,14 @@ index 0000000..dd68f29
 +}
 +
 +/** What to say of Go's function table in a PE file, where no section is named after it: a program whose build information
-+ * names a Go version has one. The unwind table that is read there (.pdata) need not list every function. */
-+export const goTableOfPe = (b: Uint8Array, s: LayoutSlice): string[] =>
-+  goBuildInfo(b, s)?.goVersion
-+    ? ["the Go function table also has function starts and was not read here: use inventory.go"]
-+    : [];
++ * names a Go version has one. The unwind table that is read there (.pdata) need not list every function. inventory.go
++ * reads the table of Go 1.16 and later. */
++export function goTableOfPe(b: Uint8Array, s: LayoutSlice): string[] {
++  const version = goBuildInfo(b, s)?.goVersion;
++  if (!version) return [];
++  const here = /^go1\.(\d|1[0-5])(?!\d)/.test(version) ? "" : " here: use inventory.go";
++  return [`the Go function table also has function starts and was not read${here}`];
++}
 diff --git a/apps/reax/test/cli-envelope.test.ts b/apps/reax/test/cli-envelope.test.ts
 new file mode 100644
 index 0000000..f2e7320
@@ -48120,7 +48186,7 @@ index 692bec2..952155b 100644
    const rust = (doc: string) => sharedElf({ n: 2, type: 1, entsize: 0, name: ".dep-v0", data: deflateSync(doc) });
    await withDir(async (run) => {
 diff --git a/apps/reax/test/coverage-limits.test.ts b/apps/reax/test/coverage-limits.test.ts
-index 0c0dae4..25ac22b 100644
+index 0c0dae4..7aeb1b8 100644
 --- a/apps/reax/test/coverage-limits.test.ts
 +++ b/apps/reax/test/coverage-limits.test.ts
 @@ -9,9 +9,17 @@ import { test } from "node:test";
@@ -48243,23 +48309,29 @@ index 0c0dae4..25ac22b 100644
  });
  
  const DIR = 0x80000000;
-@@ -405,6 +443,122 @@ test("[-RX-1/coverage-symbol] read.symbol gives the first 1,000 symbols of a nam
+@@ -405,6 +443,138 @@ test("[-RX-1/coverage-symbol] read.symbol gives the first 1,000 symbols of a nam
    }
  });
  
++/** Where a segment or section puts one of its addresses in the file. */
++function place(x: Region, v: bigint): number | null {
++  const from = Number(v - BigInt(x.addr!));
++  return x.offset !== null && from < x.fileSize ? x.offset + from : null;
++}
++
 +/** Where an address is, by the rule and without regard to time: the first segment that has it loads it, and puts it at
 + * its own place, unless one of its sections, not a zero-filled one, starts where the two disagree; then only the bytes
-+ * of its sections are in the file. */
++ * of its sections are in the file. In an ELF file the sections decide only when the file holds the bytes of no loaded
++ * section, notes not counted. */
 +function byRule(s: LayoutSlice, a: bigint): { offset: number | null; region: Region | null; section: Region | null } {
 +  const has = (x: Region) => a >= BigInt(x.addr!) && a < BigInt(x.addr!) + BigInt(x.size);
-+  const place = (x: Region, v: bigint) => {
-+    const from = Number(v - BigInt(x.addr!));
-+    return x.offset !== null && from < x.fileSize ? x.offset + from : null;
-+  };
 +  const region = s.segments.find(has) ?? null;
-+  const own = s.sections.filter((x) => x.segment === null || (region && ["", x.segment].includes(region.name)));
++  const loaded = s.sections.filter((x) => x.perms !== null);
++  const program = loaded.some((x) => x.kind !== "SHT_NOTE" && x.size > 0 && place(x, BigInt(x.addr!)) !== null);
++  const own = loaded.filter((x) => x.segment === null || (region && ["", x.segment].includes(region.name)));
 +  const partly =
 +    region !== null &&
++    !(region.kind === "PT_LOAD" && program) &&
 +    own.some((x) => {
 +      const v = BigInt(x.addr!);
 +      const inside = v >= BigInt(region.addr!) && v < BigInt(region.addr!) + BigInt(region.size);
@@ -48279,8 +48351,12 @@ index 0c0dae4..25ac22b 100644
 +    return Math.floor((x / 2 ** 32) * n);
 +  };
 +  let [partly, back] = [0, 0];
-+  for (let round = 0; round < 600; round++) {
-+    const mach = rnd(3) > 0;
++  /** ELF: the addresses that a segment and a section put at different places, by which of them is right. */
++  const elf = { segment: 0, section: 0 };
++  for (let round = 0; round < 900; round++) {
++    const mach = rnd(2) > 0;
++    // an ELF file with only debug information has the bytes of notes and of what is not loaded, a program others too
++    const kinds = rnd(2) ? ["SHT_NOTE", "SHT_NOBITS"] : ["SHT_PROGBITS", "SHT_NOTE", "SHT_NOBITS"];
 +    const names = ["__A", "__B", ""];
 +    const region = (of: Partial<Region>): Region => {
 +      const size = rnd(12);
@@ -48295,8 +48371,10 @@ index 0c0dae4..25ac22b 100644
 +      return region({ name, kind, size, offset, fileSize: offset === null ? 0 : rnd(size + 1), perms: "r-x" });
 +    });
 +    const sections = Array.from({ length: rnd(7) }, () => {
-+      const zero = mach && rnd(6) === 0;
-+      const x = region({ name: `s${rnd(9)}`, kind: zero ? "zerofill" : "regular", type: 0, flags: 2, perms: "r-x" });
++      const unloaded = !mach && rnd(6) === 0;
++      const kind = unloaded ? "SHT_PROGBITS" : mach ? (rnd(6) ? "regular" : "zerofill") : kinds[rnd(kinds.length)]!;
++      const zero = kind === "zerofill" || kind === "SHT_NOBITS";
++      const x = region({ name: `s${rnd(9)}`, kind, type: 0, flags: 2, perms: unloaded ? null : "r-x" });
 +      // most lie as the first segment puts them, as in an ordinary program
 +      const g = segments[0]!;
 +      const from = Number(BigInt(x.addr!)) - Number(BigInt(g.addr!));
@@ -48316,6 +48394,9 @@ index 0c0dae4..25ac22b 100644
 +      at.add(got.offset);
 +      if (got.region && got.section && got.offset !== null && got.region.offset !== null)
 +        if (got.offset !== got.region.offset + Number(a - BigInt(got.region.addr!))) partly++;
++      if (mach || !got.region || !got.section) continue;
++      const places = { segment: place(got.region, a), section: place(got.section, a) };
++      if (places.segment !== places.section) elf[got.offset === places.segment ? "segment" : "section"]++;
 +    }
 +    for (let o = 0; o < 90; o++) {
 +      const got = offsetToAddress(s, o);
@@ -48327,6 +48408,7 @@ index 0c0dae4..25ac22b 100644
 +    }
 +  }
 +  assert.ok(partly > 300 && back > 3000, `${partly} addresses in kept sections, ${back} ways back`);
++  assert.ok(elf.segment > 300 && elf.section > 300, `in ELF tables ${JSON.stringify(elf)}`);
 +});
 +
 +test("[-rea.tool/address_to_file_offset] 60,000 sections in 60,000 segments, apart or all over each other, are looked up promptly", async () => {
@@ -50239,10 +50321,68 @@ index 4b0b222..cf3237f 100644
    // the real home
    const home = mkdtempSync(join(tmpdir(), "reax-home-"));
 diff --git a/apps/reax/test/formats.test.ts b/apps/reax/test/formats.test.ts
-index 7684cd7..e87c0c1 100644
+index 7684cd7..574814c 100644
 --- a/apps/reax/test/formats.test.ts
 +++ b/apps/reax/test/formats.test.ts
-@@ -179,6 +179,7 @@ test("[+leanrea/LEAN-T10] every function of a stripped Go binary, with its entry
+@@ -170,6 +170,57 @@ test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] [-leanrea/LEAN-C28] a no
+   }
+ });
+ 
++/** The headers of a PE program as `llvm-objcopy --only-keep-debug` leaves them: its sections have their sizes in memory
++ * and no bytes in the file. `change` is applied to each section's header. */
++function headersOnly(program: Buffer, change: (header: Buffer, i: number) => void = () => {}): Buffer {
++  const pe = program.readUInt32LE(0x3c);
++  const first = pe + 24 + program.readUInt16LE(pe + 20);
++  const count = program.readUInt16LE(pe + 6);
++  const b = Buffer.from(program.subarray(0, first + count * 40));
++  for (let i = 0; i < count; i++) {
++    const header = b.subarray(first + i * 40, first + (i + 1) * 40);
++    header.writeUInt32LE(0, 16); // SizeOfRawData
++    header.writeUInt32LE(0, 20); // PointerToRawData
++    change(header, i);
++  }
++  return b;
++}
++
++test("[-rea.tool/inspect_go_binary] a PE file that lists a program's code without its bytes, as one with only the debug information of a Go program does, is not said to be no Go binary: it was not searched, which the result says", async () => {
++  const NOT_SEARCHED =
++    "the program's code and data have no bytes in this file, so it was not searched for Go's build information and function table";
++  const go = readFileSync(join(EXTRA, "go-hello-x86_64-windows.exe"));
++  const hello = readFileSync(join(BIN, "hello-x86_64-windows-gnu-s.exe"));
++  const [EXECUTE, FLAGS] = [0x20000000, 36];
++  const dir = mkdtempSync(join(tmpdir(), "reax-go-"));
++  try {
++    const ask = async (b: Buffer) => {
++      writeFileSync(join(dir, "x"), b);
++      const r = await runOperation("inventory.go", { path: "x" }, { workspace: dir });
++      return [(r.data as Any).go, r.coverage, r.limitations, /: (not .*) \(no build/.exec(r.text)?.[1]];
++    };
++    const no = [false, "complete", [], "not a Go binary"];
++    for (const b of [headersOnly(go), headersOnly(hello)])
++      assert.deepEqual(await ask(b), [false, "partial", [NOT_SEARCHED], "not known to be a Go binary"]);
++    assert.deepEqual(await ask(hello), no, "a program that is none");
++    // no code is listed, as in a DLL that holds only resources, or its section is empty
++    const data = headersOnly(go, (h) => h.writeUInt32LE((h.readUInt32LE(FLAGS) & ~EXECUTE) >>> 0, FLAGS));
++    assert.deepEqual(await ask(data), no, "no executable section");
++    const empty = headersOnly(go, (h) => h.writeUInt32LE(0, 8));
++    assert.deepEqual(await ask(empty), no, "sections without a size");
++    // of two sections with code one has bytes in the file
++    const some = headersOnly(go, (h, i) => {
++      if (i !== 1) return;
++      h.writeUInt32LE(EXECUTE, FLAGS);
++      h.writeUInt32LE(16, 16);
++      h.writeUInt32LE(0x40, 20);
++    });
++    assert.deepEqual(await ask(some), no, "code that is in the file");
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
+ test("[+leanrea/LEAN-T10] every function of a stripped Go binary, with its entry, equals Go's debug/gosym", async () => {
+   for (const [file, k] of Object.entries(GO)) {
+     const funcs = await goFuncs(file);
+@@ -179,6 +230,7 @@ test("[+leanrea/LEAN-T10] every function of a stripped Go binary, with its entry
        k.mainFuncs,
        file,
      );
@@ -51098,7 +51238,7 @@ index 0000000..696e520
 +  }
 +});
 diff --git a/apps/reax/test/layout.test.ts b/apps/reax/test/layout.test.ts
-index 816db07..3212d11 100644
+index 816db07..4698029 100644
 --- a/apps/reax/test/layout.test.ts
 +++ b/apps/reax/test/layout.test.ts
 @@ -7,8 +7,11 @@ import { tmpdir } from "node:os";
@@ -51113,7 +51253,7 @@ index 816db07..3212d11 100644
  
  const REAX = join(import.meta.dirname, "..");
  const BIN = join(REAX, "fixtures", "bin");
-@@ -195,6 +198,387 @@ test("[-rea.tool/address_to_file_offset] memory-only and unmapped addresses say
+@@ -195,6 +198,419 @@ test("[-rea.tool/address_to_file_offset] memory-only and unmapped addresses say
      await assert.rejects(runOperation("read.address", bad, ctx), refused, JSON.stringify(bad));
  });
  
@@ -51368,6 +51508,38 @@ index 816db07..3212d11 100644
 +  }
 +});
 +
++test("[+rea.tool/address_to_file_offset] in an ELF file that has the bytes of a loaded section, not only of notes, an address is where its segment puts it, also when the header of a section says otherwise: one that names a copy of its bytes, one added by objcopy, .bss before .text", async () => {
++  const at = 64 + 7 * 64; // where the first of three sections is, each of 32 bytes
++  const end = at + 64;
++  const data = Buffer.alloc(32, 0x61);
++  for (const [base, first, third] of [
++    [0x1ff000, { name: ".dynstr", type: 3, offset: end, data }, { name: ".copy", data }],
++    // objcopy gives it the address 0, where the first segment of a library starts
++    [0, { name: ".note", type: 7, data }, { name: ".extra", addr: 0n, data }],
++    [0x10000, { name: ".bss", type: NOBITS, flags: 3, data: Buffer.alloc(32) }, { name: ".copy", data }],
++  ] as const) {
++    const text = { name: ".text", flags: 6, addr: BigInt(base + at + 32), data };
++    const sections = [{ ...first, addr: BigInt(base + at) }, text, third];
++    const b = withSegments(elf(EXEC, sections), [[1, 0, base, end, 0x1000]]);
++    for (const [offset, section] of [
++      [0, base ? null : ".extra"],
++      [64, null],
++      [at, first.name],
++      [at + 31, first.name],
++      [at + 32, ".text"],
++      [end - 1, ".text"],
++    ] as const) {
++      const address = `0x${(base + offset).toString(16)}`;
++      const want = { answer: [address, offset, section, null], coverage: "complete", limitations: [] };
++      assert.deepEqual(await place({ address }, b), want, first.name);
++      assert.equal((await place({ offset }, b)).answer[0], address, `${first.name}: file offset ${offset}`);
++    }
++    const past = `0x${(base + end).toString(16)}`;
++    assert.deepEqual((await place({ address: past }, b)).answer, [past, null, null, `PT_LOAD ${IN_MEMORY}`]);
++    assert.equal((await place({ offset: end }, b)).answer[0], null, `${first.name}: the bytes after the segment`);
++  }
++});
++
 +test("[-rea.tool/address_to_file_offset] an address is in no section of a segment that does not load it, as in a Go program for macOS, whose __DWARF is not loaded and lists the addresses of __LINKEDIT", async () => {
 +  const b = macho([
 +    ["__TEXT", 0x100000000n, 0x4000, 0, 0x4000, [["__text", 0x100001000n, 0x1000, 0x1000]]],
@@ -51521,10 +51693,10 @@ index 7c44c18..9e09b6a 100644
    const home = mkdtempSync(join(tmpdir(), "reax-home-"));
 diff --git a/apps/reax/test/mac-compare.test.ts b/apps/reax/test/mac-compare.test.ts
 new file mode 100644
-index 0000000..e0dbefe
+index 0000000..91af8e3
 --- /dev/null
 +++ b/apps/reax/test/mac-compare.test.ts
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,433 @@
 +// The rules of scripts/mac-compare.ts that need a file of their own: bytes are added to the small dylib
 +// of mac-tiny.ts, and the tools' texts say what they would of it.
 +import assert from "node:assert/strict";
@@ -51689,7 +51861,7 @@ index 0000000..e0dbefe
 +    [0x597000n, undefined, undefined, null],
 +  ] as const)
 +    assert.deepEqual(at(DSYM, a, true), place, `0x${a.toString(16)}`);
-+  // in any other file the segment's place is that of its addresses
++  // here the segment's place is that of its addresses
 +  assert.deepEqual(at(DSYM, 0x958n), ["__TEXT", "__text", 14680]);
 +  assert.deepEqual(at(GO, 0x100001b00n), ["__TEXT", "__text", 6912]);
 +  assert.deepEqual(at(GO, 0x1001cd000n), ["__LINKEDIT", undefined, 2609152]);
@@ -51708,15 +51880,15 @@ index 0000000..e0dbefe
 +
 +test("[-RX-1/mac-system] a reax that places what a dSYM leaves out, or that finds an address in a section that is not loaded, is reported", async () => {
 +  // the tools say that the dylib is a dSYM that keeps the bytes of __stubs, elsewhere
-+  const dsym = change("load", "offset 1136", "offset 2000", change("load", "offset 1032", "offset 0"));
++  const dsym = change("load", "offset 1136", "offset 50", change("load", "offset 1032", "offset 0"));
 +  const wrong = differences(await compared(change("header", "      DYLIB", "       DSYM", dsym)));
 +  for (const line of [
 +    "sections: __TEXT,__text: reax 0x408 104 bytes file 1032+104 regular 0x80000400, otool 0x408 104 bytes not in the file regular 0x80000400",
 +    "read.address: 0x0 offset: reax 0, otool none",
 +    "read.address: 0x408 offset: reax 1032, otool none",
-+    "read.address: 0x470 offset: reax 1136, otool 2000",
-+    "read.address: offset 2000 address: reax 0x7d0, otool 0x470",
-+    "read.address: offset 2000 section: reax none, otool __stubs",
++    "read.address: 0x470 offset: reax 1136, otool 50",
++    "read.address: offset 50 address: reax 0x32, otool 0x470",
++    "read.address: offset 50 section: reax none, otool __stubs",
 +    "read.symbol address: 0x408 offset: reax 1032, otool none",
 +    "read.symbol name: _run: reax 0x440 function global __TEXT,__text - offset 1088, nm 0x440 function global __TEXT,__text - offset none",
 +  ])
@@ -51731,8 +51903,9 @@ index 0000000..e0dbefe
 +    assert.ok(go.includes(line), `${line}\n${go.join("\n")}`);
 +});
 +
-+test("[-RX-1/mac-system] a section at offset 0 is not in the file, also when its segment has bytes there, and the one that has them is asked about", async () => {
-+  // a dSYM made of the dylib: __stubs stands for __eh_frame, the only section of __TEXT whose bytes are kept
++/** A dSYM made of the dylib, and the tools' texts about it: __stubs stands for __eh_frame, the only section of __TEXT
++ * whose bytes are kept. */
++function smallDsym(): Texts {
 +  const load = grown(
 +    "tiny.dsym",
 +    Buffer.alloc(0),
@@ -51743,8 +51916,34 @@ index 0000000..e0dbefe
 +    ],
 +    10,
 +  );
++  return change("header", "      DYLIB", "       DSYM", { ...TEXTS, load });
++}
++
++test("[+RX-1/mac-system] every answer about the small dSYM is the tools'", async () => {
++  assert.deepEqual(printed(await compareFile(factsOf(smallDsym(), "tiny.dsym"), temp)), []);
++});
++
++test("[+RX-1/mac-system] in an object file each section is where its own offset says, also when the segment says otherwise, as in one that Go's linker writes; where the two agree, what is in no section is where the segment says", async () => {
++  // the dylib as an object file: with a segment that starts 16 bytes further on than its sections say, and as it is
++  for (const [name, start] of [
++    ["moved.o", false],
++    ["plain.o", true],
++  ] as const) {
++    const load = grown(name, Buffer.alloc(0), start ? [] : [[0, "fileoff", 40, 16]], 1);
++    const texts = change("header", "      DYLIB", "     OBJECT", { ...TEXTS, load });
++    const asked: string[] = [];
++    const c = await compareFile(factsOf(texts, name), temp, (what) => asked.push(what));
++    // the start of a section, and that of the segment, which is in none: only the second file has a place for it
++    assert.ok(asked.includes('read.address {"offset":1136,"arch":"aarch64"}'), asked.join("\n"));
++    assert.equal(asked.includes('read.address {"offset":0,"arch":"aarch64"}'), start, asked.join("\n"));
++    for (const question of ["read.address", "read.symbol address", "read.symbol name"])
++      assert.deepEqual(c.checks.find((x) => x.question === question)?.differences, [], `${name}: ${question}`);
++  }
++});
++
++test("[-RX-1/mac-system] a section at offset 0 is not in the file, also when its segment has bytes there, and the one that has them is asked about", async () => {
 +  const asked: string[] = [];
-+  const texts = change("header", "      DYLIB", "       DSYM", { ...TEXTS, load });
++  const texts = smallDsym();
 +  const c = await compareFile(factsOf(texts, "tiny.dsym"), temp, (what) => asked.push(what));
 +  const sections = c.checks.find((x) => x.question === "sections")!;
 +  assert.deepEqual([sections.values, sections.differences], [4, []]);
@@ -57370,7 +57569,7 @@ index 518039c..86c702e 100644
    const h = homeDir();
    try {
 diff --git a/apps/reax/test/rust.test.ts b/apps/reax/test/rust.test.ts
-index a96cc3f..239e64e 100644
+index a96cc3f..3065a74 100644
 --- a/apps/reax/test/rust.test.ts
 +++ b/apps/reax/test/rust.test.ts
 @@ -12,6 +12,8 @@ import { EXTRA, extraManifest } from "../scripts/extra-fixtures.ts";
@@ -57382,7 +57581,7 @@ index a96cc3f..239e64e 100644
  
  const REAX = join(import.meta.dirname, "..");
  const BIN = join(REAX, "fixtures", "bin");
-@@ -171,6 +173,86 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a
+@@ -171,6 +173,122 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a
    });
  });
  
@@ -57447,23 +57646,59 @@ index a96cc3f..239e64e 100644
 +  });
 +});
 +
-+test("[+rea.tool/inspect_rust_binary] [+leanrea/LEAN-C29] where a section searched for Rust's marks has bytes the answer rests on them, a mark by a section's name counts without them, and a file that lists no such section has none", () => {
++test("[+rea.tool/inspect_rust_binary] [+leanrea/LEAN-C29] a file with a mark is Rust, also when another section searched has no bytes; without a mark such a section leaves it unknown; a mark by a section's name counts without bytes, and a file that lists no such section has none", () => {
 +  const nobits = (name: string): ElfSection => ({ name, type: 8, addr: 0x2000n, size: 64 });
 +  const comment = (text: string): ElfSection => ({ name: ".comment", flags: 0x30, data: Buffer.from(`${text}\0`) });
 +  const of = (b: Buffer, format: string) => {
 +    const { rust, rustcVersion, limitations, slices } = rustInventory(b, format);
 +    return [rust, rustcVersion, limitations, slices[0]!.scope.complete];
 +  };
-+  // the debug information of Debian's programs keeps .comment
-+  assert.deepEqual(of(elf(EXEC, [nobits(".rodata"), comment("GCC: 14.2.0")]), "elf"), [false, null, [], true]);
++  // objcopy --only-keep-debug keeps the bytes of .comment, which names GCC in a Rust program too, for its C runtime
++  const gcc = [null, null, [NOT_SEARCHED(".rodata")], false];
++  assert.deepEqual(of(elf(EXEC, [nobits(".rodata"), comment("GCC: 14.2.0")]), "elf"), gcc);
++  assert.deepEqual(of(elf(EXEC, [comment("GCC: 14.2.0"), nobits(".rodata")]), "elf"), gcc);
++  const rodata: ElfSection = { name: ".rodata", addr: 0x2000n, data: Buffer.alloc(64) };
++  assert.deepEqual(of(elf(EXEC, [rodata, comment("GCC: 14.2.0")]), "elf"), [false, null, [], true]);
 +  const version = "rustc version 1.80.0 (051478957 2024-07-21)";
 +  assert.deepEqual(of(elf(EXEC, [nobits(".rodata"), comment(version)]), "elf"), [true, version, [], true]);
-+  assert.equal(of(elf(EXEC, [nobits(".rodata"), nobits(".rustc")]), "elf")[0], true);
++  const named = of(elf(EXEC, [nobits(".rodata"), nobits(".rustc")]), "elf");
++  assert.deepEqual(named, [true, null, [NOT_SEARCHED(".rodata, .rustc")], false], "nothing was read");
 +  assert.equal(of(asDsym(Buffer.from(readFileSync(join(EXTRA, FIXTURE)))), "macho")[0], true, ".dep-v0 of a dSYM");
 +  // a Go program for macOS has its read-only data under another name; an empty section is none
 +  const go = macho([["__TEXT", 0x1000, 0x1000, 0, 0, [["__rodata", 0x1000, 0x100, 0]]]]);
 +  assert.deepEqual(of(go, "macho"), [false, null, [], true]);
 +  assert.deepEqual(of(elf(EXEC, [{ ...nobits(".rodata"), size: 0 }]), "elf"), [false, null, [], true]);
++});
++
++test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] the debug file of a program whose .comment names only GCC is partial, and says which section was read, and which was not; a scan that was cut as well says that too", async () => {
++  const comment: ElfSection = { name: ".comment", flags: 0x30, data: Buffer.from("GCC: (Debian 12.2.0-14) 12.2.0\0") };
++  const debug = elf(EXEC, [{ name: ".rodata", type: 8, addr: 0x2000n, size: 64 }, comment]);
++  await temp(async (dir) => {
++    writeFileSync(join(dir, "x"), debug);
++    const r = await all("x", dir);
++    const { rust, status, slices } = r.data as Any;
++    assert.deepEqual([rust, status], [null, "unknown: the scope could not be read whole"]);
++    assert.deepEqual(slices[0].scope, { sections: [".comment"], bytes: 31, complete: false });
++    assert.deepEqual([r.coverage, r.limitations], ["partial", [NOT_SEARCHED(".rodata")]]);
++    assert.match(r.text, /: Rust unknown;/);
++    assert.match(r.text, /scope: x86_64 \.comment \(31 bytes, not all of the read-only data\)/);
++  });
++  const cut = rustInventory(debug, "elf", { ...RUST_CAPS, markers: 16 });
++  assert.deepEqual([cut.rust, cut.limitations.length, cut.limitations[0]], [null, 2, NOT_SEARCHED(".rodata")]);
++  assert.match(cut.limitations[1]!, /16-byte cap/);
++});
++
++test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] a .dep-v0 section without bytes in the file is said to have none, or to start past the end of the file, and nothing is said of a document that was not read", () => {
++  const program = Buffer.from(readFileSync(join(EXTRA, FIXTURE)));
++  const { slices, limitations } = rustInventory(asDsym(program), "macho");
++  assert.deepEqual(limitations, ["the .dep-v0 section has no bytes in the file"]);
++  assert.deepEqual([slices[0]!.deps!.format, slices[0]!.deps!.packages], [null, 0]);
++  const past = rustInventory(elf(EXEC, [{ name: ".dep-v0", addr: 0x2000n, offset: 0x100000, size: 64 }]), "elf");
++  assert.equal(past.limitations.length, 1, past.limitations.join("\n"));
++  assert.match(past.limitations[0]!, /^the \.dep-v0 section starts at 1048576, past the end of the file/);
++  // an empty section is no section without bytes: what it holds is no zlib stream
++  const empty = rustInventory(elf(EXEC, [{ name: ".dep-v0", addr: 0x2000n, data: Buffer.alloc(0) }]), "elf");
++  assert.match(empty.limitations.join("\n"), /zlib stream/);
 +});
 +
  test("[-leanrea/LEAN-T13] a marker scan cut by its cap is unknown, not absent", () => {
@@ -58187,10 +58422,10 @@ index 41dee63..d489146 100644
      const fmt = LAYOUT[file].format as string;
 diff --git a/apps/reax/test/unread-tables.test.ts b/apps/reax/test/unread-tables.test.ts
 new file mode 100644
-index 0000000..c5f48a4
+index 0000000..8796351
 --- /dev/null
 +++ b/apps/reax/test/unread-tables.test.ts
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,563 @@
 +// Tables that a file has and reax's symbol reader does not read: a Mach-O file's unwind tables, an ELF
 +// file's compressed symbol table and ARM's unwind table, Go's function table, a WebAssembly object file's
 +// symbols. Each is named and makes the result partial, except where it has nothing to add. Also a PE's
@@ -58599,8 +58834,12 @@ index 0000000..c5f48a4
 +    await agree(run, Buffer.from(makePe64()), "complete", [PDATA], "no build information");
 +    await agree(run, Buffer.concat([Buffer.from(makePe64()), magic]), "complete", [PDATA], "its first bytes only");
 +    await agree(run, held("unknown"), "complete", [PDATA], "no Go version");
-+    const PE = "the Go function table also has function starts and was not read here: use inventory.go";
-+    await agree(run, held("go1.27.5"), "partial", [PE, PDATA], "a Go version");
++    // inventory.go reads the table of Go 1.16 and later
++    const old = "the Go function table also has function starts and was not read";
++    for (const version of ["go1.13", "go1.15.15", "go1.9rc2"])
++      await agree(run, held(version), "partial", [old, PDATA], version);
++    for (const version of ["go1.16", "go1.16beta1", "go1.27.5", "go1.100", "devel go1.15-0123456789 linux/amd64"])
++      await agree(run, held(version), "partial", [old + LISTED, PDATA], version);
 +  });
 +});
 +

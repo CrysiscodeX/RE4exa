@@ -1,11 +1,8 @@
-# Temporary. The survey reports and does not judge: its last three steps have continue-on-error, so a
-# difference leaves it green. The other job runs the macOS tests and fails when one of them does. Both
-# are removed, with .github/mac-survey, when the comparison becomes a test of the macOS lane in
-# reax.yml. The code they run is this commit's with code.patch applied: the reader fixes and the
-# comparison that are to land next (M6 and M7).
-# apps/reax/scripts/mac-survey.ts compares reax's answers about the Mac's own programs, the developer
-# tools and files it builds there with lipo, otool, nm, dyld_info, objdump and codesign. Read its
-# output in the log or in the artifact. Only first-party actions, pinned by commit, as in reax.yml.
+# Temporary. This run looks at one thing the runs before it did not: Go programs that Apple's linker linked,
+# and the Go programs installed on the machine. What reax says of them is compared with Go's own tools. The
+# code is this commit's with code.patch applied: the reader fixes that are to land next (M6 and M7).
+# Removed, with .github/mac-survey, by the landing commit. The larger survey and the whole macOS lane are in
+# this file's history (commit 4a00485). Only first-party actions, pinned by commit, as in reax.yml.
 name: mac-survey
 
 on:
@@ -20,15 +17,13 @@ defaults:
     working-directory: apps/reax
 
 jobs:
-  # Both kinds of Mac: the arm64 machines are often not to be had (run 51698159189 got none in 15
-  # minutes), and the Intel ones have the same system programs, each with code for both.
-  survey:
+  go-programs:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Check out this commit
         working-directory: .
@@ -49,72 +44,6 @@ jobs:
       - name: Put the code under review in place
         working-directory: .
         run: git apply .github/mac-survey/code.patch
-      - name: The survey (it reports; a difference does not fail this job)
-        continue-on-error: true
-        # bash, for pipefail: the step shows the survey's exit code, not tee's
+      - name: Go programs, beside Go's own tools (one difference is known; its fix is being built)
         shell: bash
-        run: |
-          mkdir -p reports
-          node --conditions=source --disable-warning=ExperimentalWarning scripts/mac-survey.ts 2>&1 | tee reports/mac-survey.txt
-      - name: The test that is to run in the macOS lane (it reports; a failure does not fail this job)
-        continue-on-error: true
-        shell: bash
-        env:
-          REAX_MAC_SYSTEM: "1"
-        run: |
-          node ../../scripts/with-source.mjs node --test --test-timeout=600000 --disable-warning=ExperimentalWarning test/mac-system.test.ts 2>&1 | tee reports/mac-system.txt
-      - name: What reax calls ordinary files of a Mac, beside macOS's own file(1) (it reports only)
-        continue-on-error: true
-        shell: bash
-        run: node --disable-warning=ExperimentalWarning ../../.github/mac-survey/mac-kinds.ts 2>&1 | tee reports/mac-kinds.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: mac-survey-${{ matrix.os }}
-          path: apps/reax/reports/*.txt
-          if-no-files-found: error
-
-  # The whole macOS lane of reax.yml on an Intel Mac, on the code that is to land. The patch is committed in
-  # this checkout only, because the first-run test clones HEAD.
-  lane:
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    steps:
-      - name: Check out this commit
-        working-directory: .
-        shell: bash
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          git init -q .
-          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth 1 origin "${GITHUB_SHA}"
-          git checkout -q FETCH_HEAD
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24.22.1"
-      - name: Install (workspace root)
-        working-directory: .
-        run: npm ci --ignore-scripts
-      - name: Put the code under review in place
-        working-directory: .
-        run: |
-          git apply --index .github/mac-survey/code.patch
-          git -c user.name=survey -c user.email=survey@localhost commit -q -m "the code under review, in this checkout only"
-      - name: Tests, as in the macOS lane of reax.yml
-        env:
-          REAX_CORPUS: "1"
-          REAX_FIRST_RUN: "1"
-          REAX_MAC_SYSTEM: "1"
-          REAX_LANE_SUFFIX: intel
-        run: npm run test:lane
-      - name: Core and Assay tests, as in assay.yml
-        if: always()
-        working-directory: .
-        run: npm test --workspace packages/core && npm test --workspace apps/assay
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: lane-macos-15-intel
-          path: apps/reax/reports/*.xml
-          if-no-files-found: error
+        run: node --conditions=source --disable-warning=ExperimentalWarning ../../.github/mac-survey/go-mac.ts 60
