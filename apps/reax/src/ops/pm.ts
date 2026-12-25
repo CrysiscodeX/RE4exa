@@ -212,6 +212,10 @@ export const sessionIndex: Operation = {
 /** An FTS5 query that matches `text` literally: one quoted phrase, inner quotes doubled. */
 export const ftsPhrase = (text: string) => `"${text.replaceAll('"', '""')}"`;
 
+/** Said when no stored row is found: the file may have names in a table that the index does not hold. */
+const ONLY_STORED =
+  "only names that session.index stored are found here: its answer says what of the file it did not read";
+
 export const searchSymbols: Operation = {
   tool: "read",
   name: "search.symbols",
@@ -321,7 +325,7 @@ export const searchSymbols: Operation = {
         ),
       ].join("\n"),
       coverage: "complete",
-      limitations: [],
+      limitations: total === 0 ? [ONLY_STORED] : [],
     };
   },
 };

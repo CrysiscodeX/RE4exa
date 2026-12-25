@@ -1,14 +1,17 @@
 // inventory.notes and inventory.go against independent readers: llvm-readobj --notes and Go's own
 // debug/buildinfo and debug/gosym (bench/oracle/notes.json and go.json, from scripts/oracle.ts),
-// on the zig corpus and the extra fixtures (fixtures/extra, pinned by digest).
+// on the zig corpus and the extra fixtures (fixtures/extra, pinned by digest); GNU build attribute
+// notes against GNU readelf, on files scripts/elf-notes-synth.ts makes.
 import assert from "node:assert/strict";
 import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
+import { buildNotesElf, FORMS, FUNC, nameField, OPEN, type RawNote, SYNTH_NOTES } from "../scripts/elf-notes-synth.ts";
 import { checkExtra, EXTRA } from "../scripts/extra-fixtures.ts";
 import { digestRows } from "../scripts/oracle.ts";
+import type { BuildAttributeKey } from "../scripts/oracle-formats.ts";
 import { runOperation } from "../src/ops/registry.ts";
 import type { GoFunc } from "../src/readers/go.ts";
 import type { Note } from "../src/readers/notes.ts";
@@ -17,10 +20,9 @@ const REAX = join(import.meta.dirname, "..");
 const BIN = join(REAX, "fixtures", "bin");
 // biome-ignore lint/suspicious/noExplicitAny: the keys are JSON from other tools
 type Any = any;
-const NOTES = JSON.parse(readFileSync(join(REAX, "bench", "oracle", "notes.json"), "utf8")).files as Record<
-  string,
-  Any[]
->;
+const NOTES_JSON = JSON.parse(readFileSync(join(REAX, "bench", "oracle", "notes.json"), "utf8"));
+const NOTES = NOTES_JSON.files as Record<string, Any[]>;
+const MADE = NOTES_JSON.made as Record<string, BuildAttributeKey[]>;
 const GO = JSON.parse(readFileSync(join(REAX, "bench", "oracle", "go.json"), "utf8")).files as Record<string, Any>;
 const refused = (e: unknown) => isCoreError(e) && e.code === "bad_request";
 
@@ -101,6 +103,153 @@ test("[-rea.tool/inspect_elf_notes] a PE or Mach-O file is refused, and a cut no
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** inventory.notes on each file given, by its name. */
+async function notesOf(files: Record<string, Buffer>) {
+  const dir = mkdtempSync(join(tmpdir(), "reax-notes-"));
+  try {
+    const out: Record<string, { notes: Note[]; text: string[]; coverage: string; limitations: string[] }> = {};
+    for (const [name, bytes] of Object.entries(files)) {
+      writeFileSync(join(dir, name), bytes);
+      const r = await runOperation("inventory.notes", { path: name }, { workspace: dir });
+      out[name] = { ...r, notes: (r.data as { notes: Note[] }).notes, text: r.text.split("\n").slice(1) };
+    }
+    return out;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("[+rea.tool/inspect_elf_notes] GNU build attribute notes of every kind say what GNU readelf says of them, in 32-bit and 64-bit files of both byte orders", async () => {
+  const got = await notesOf(Object.fromEntries(FORMS.map((f) => [f.name, buildNotesElf(f, SYNTH_NOTES)])));
+  assert.deepStrictEqual(Object.keys(MADE), Object.keys(got));
+  for (const [file, want] of Object.entries(MADE)) {
+    const r = got[file]!;
+    assert.deepStrictEqual(
+      r.notes.map((x) => ({
+        section: x.in,
+        owner: x.owner,
+        type: x.typeName,
+        dataSize: x.descSize,
+        attribute: x.attribute,
+      })),
+      want,
+      file,
+    );
+    assert.deepStrictEqual([r.coverage, r.limitations], ["complete", []], file);
+  }
+  // the text, one section to a file: a result's text ends after 8,000 characters
+  const alone = Object.entries(SYNTH_NOTES).map(([s, notes]) => [`x${s}`, buildNotesElf(FORMS[0]!, { [s]: notes })]);
+  for (const [file, r] of Object.entries(await notesOf(Object.fromEntries(alone))))
+    assert.deepStrictEqual(
+      r.text,
+      MADE[FORMS[0]!.name]!.filter((k) => `x${k.section}` === file).map(
+        ({ section, type, dataSize, attribute: a }) =>
+          `  ${section}  GA ${type}: ${a.name}: ${a.value}${dataSize ? `, ${dataSize} bytes` : ""}`,
+      ),
+      file,
+    );
+});
+
+const latin1 = (s: string) => Buffer.from(s, "latin1");
+const SECTION = ".gnu.build.attributes";
+const raw = (name: Buffer | string, type = OPEN): RawNote => ({
+  name: typeof name === "string" ? latin1(name) : name,
+  type,
+  range: false,
+});
+const elf = (sections: Record<string, RawNote[]>) => buildNotesElf(FORMS[0]!, sections);
+
+test("[-rea.tool/inspect_elf_notes] a note whose name goes on after its first zero byte, or a GNU build attribute that cannot be read, is listed with the name up to there, and the result says which note it is and is partial", async () => {
+  const goesOn = (at: number) =>
+    `the name of the note at ${at} in ${SECTION} goes on after its first zero byte; what follows is not shown`;
+  const unknown = (at: number) =>
+    `the note at ${at} in ${SECTION} could not be read as a GNU build attribute; its name is shown as it is`;
+  const cases: Record<string, [RawNote, string, (at: number) => string]> = {
+    "another owner": [raw("CORE\0more\0", 1), "CORE", goesOn],
+    "another owner, a byte after zeros": [raw("GNU\0\0\0\x01", 3), "GNU", goesOn],
+    "another type": [raw(nameField("*", "GOW", Buffer.of(0x2a, 0xc5)), 3), "GA*GOW", goesOn],
+    "another owner with the type of a build attribute": [raw("LINUX\0x\0", OPEN), "LINUX", goesOn],
+    "an unknown kind": [raw("GA?foo\0"), "GA?foo", unknown],
+    "an unknown kind, with a value": [raw("GA?foo\0bar\0", FUNC), "GA?foo", goesOn],
+    "attribute 9": [raw(nameField("*", 9, Buffer.of(5))), "GA*\x09\x05", unknown],
+    "attribute 31": [raw(nameField("$", 31, "abc")), "GA$\x1fabc", unknown],
+    "attribute 0": [raw(nameField("*", 0, Buffer.of(5))), "GA*", goesOn],
+    "a name that is not printable": [raw("GA*G\x01W\0\x05\0"), "GA*G\x01W", goesOn],
+    "a name that starts with a byte over 126": [raw("GA+\x7fGOW\0"), "GA+\x7fGOW", unknown],
+    "nine number bytes": [raw(nameField("*", "GOW", Buffer.alloc(9, 1))), "GA*GOW", goesOn],
+    "nine number bytes of a numbered attribute": [
+      raw(nameField("*", 6, Buffer.alloc(9, 1))),
+      `GA*\x06${"\x01".repeat(9)}`,
+      unknown,
+    ],
+    "a name that never ends": [raw("GA+GOW"), "GA+GOW", unknown],
+    // readelf shows 0x2a: it takes the last byte for the closing NUL
+    "a number that is not closed": [raw("GA*GOW\0\x2a\xc5"), "GA*GOW", goesOn],
+    "a text that is not closed": [raw("GA$\x013a1"), "GA$\x013a1", unknown],
+    "more after the text": [raw("GA$\x013a1\0more\0"), "GA$\x013a1", goesOn],
+    "more after true": [raw("GA+GOW\0more\0"), "GA+GOW", goesOn],
+    "more after false": [raw("GA!\x08\x01\0"), "GA!\x08\x01", unknown],
+    "no kind": [raw("GA\0"), "GA", unknown],
+    "no attribute": [raw("GA*\0"), "GA*", unknown],
+  };
+  const good = raw(nameField("*", "GOW", Buffer.of(0x2a, 0xc5)));
+  const files = Object.entries(cases).map(([, [bad]], i) => [`case-${i}`, elf({ [SECTION]: [good, bad, good] })]);
+  const got = Object.values(await notesOf(Object.fromEntries(files)));
+  for (const [i, [title, [bad, owner, say]]] of Object.entries(cases).entries()) {
+    const { notes, coverage, limitations } = got[i]!;
+    const [before, note, after] = notes;
+    const typeName = owner === "GNU" ? "NT_GNU_BUILD_ID" : null;
+    assert.deepStrictEqual([note!.owner, note!.type, note!.typeName], [owner, bad.type, typeName], title);
+    assert.ok(!("attribute" in note!), title);
+    assert.deepStrictEqual([coverage, limitations], ["partial", [say(note!.offset)]], title);
+    for (const x of [before!, after!]) assert.deepStrictEqual(x.attribute, { name: "GOW", value: "0xc52a" }, title);
+  }
+});
+
+test("[-rea.tool/inspect_elf_notes] many notes with more in their names give one sentence for each section, with their number; zeros after a name are no more of it", async () => {
+  const more = [raw("CORE\0more\0", 1), raw("GA*GOW\0\x2a\xc5"), raw("GA?foo\0")];
+  const many = Array.from({ length: 3000 }, (_, i) => more[i % 3]!);
+  const got = await notesOf({
+    many: elf({ ".a": many, ".b": many.slice(0, 4), ".c": [raw("CORE\0\0\0\0", 1)] }),
+    zeros: elf({ ".c": [raw("CORE\0\0\0\0", 1), raw("GA+GOW\0\0\0"), raw("GA$GOW\0text\0\0\0"), raw("", 1)] }),
+  });
+  const at = (section: string, i: number) => got.many!.notes.filter((x) => x.in === section)[i]!.offset;
+  assert.deepStrictEqual(got.many!.limitations, [
+    `the names of 2000 notes in .a, the first at ${at(".a", 0)}, go on after their first zero byte; what follows is not shown`,
+    `1000 notes in .a, the first at ${at(".a", 2)}, could not be read as GNU build attributes; their names are shown as they are`,
+    `the names of 3 notes in .b, the first at ${at(".b", 0)}, go on after their first zero byte; what follows is not shown`,
+    `the note at ${at(".b", 2)} in .b could not be read as a GNU build attribute; its name is shown as it is`,
+  ]);
+  assert.equal(got.many!.notes.length, 3005);
+  assert.deepStrictEqual([got.zeros!.coverage, got.zeros!.limitations], ["complete", []]);
+  assert.deepStrictEqual(
+    got.zeros!.notes.map((x) => [x.owner, x.attribute?.value]),
+    [
+      ["CORE", undefined],
+      ["GA", true],
+      ["GA", "text"],
+      ["", undefined],
+    ],
+  );
+});
+
+test("[-rea.tool/inspect_elf_notes] the name and the text of a GNU build attribute are given up to 4,096 bytes, and the result says when one was cut", async () => {
+  const kept = "x".repeat(4096);
+  const files = (n: number) => ({
+    [`name-${n}`]: elf({ [SECTION]: [raw(nameField("+", "x".repeat(n)))] }),
+    [`text-${n}`]: elf({ [SECTION]: [raw(nameField("$", 5, "x".repeat(n)))] }),
+  });
+  for (const [file, r] of Object.entries(await notesOf({ ...files(4096), ...files(4097) }))) {
+    const want = file.startsWith("name") ? { name: kept, value: true } : { name: "tool", value: kept };
+    assert.deepStrictEqual(r.notes[0]!.attribute, want, file);
+    const said = file.endsWith("7") ? ["1 names are cut: a name is kept to 4096 bytes"] : [];
+    assert.deepStrictEqual(
+      [r.coverage, r.limitations.map((l) => l.replace(/ \(UTF-16.*/, ""))],
+      [said.length ? "partial" : "complete", said],
+    );
   }
 });
 

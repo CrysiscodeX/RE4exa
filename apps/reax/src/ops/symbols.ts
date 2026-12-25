@@ -17,7 +17,7 @@ import { capNotes, hiddenNote, prefixNotes, quote, splitNotes } from "../readers
 import { isIndirect, type Procedure, type Sym, type SymbolSlice, symbols } from "../readers/symbols.ts";
 import { pageStream } from "./bytes.ts";
 import { readHead, target } from "./file.ts";
-import { ARCH, pickSlice } from "./layout.ts";
+import { ARCH, otherSlices, pickSlice } from "./layout.ts";
 import { inventoryBytes } from "./native.ts";
 import { PAGE_INPUT } from "./page.ts";
 import type { JsonSchema, OpContext, Operation, OpResult } from "./types.ts";
@@ -28,6 +28,8 @@ const PATH: JsonSchema = { type: "string", description: "File path inside the wo
 const MATCH_CAP = 1000;
 /** Most sections of an object file read.symbol names for one offset. */
 const PLACE_CAP = 20;
+/** Most other names inventory.procedures gives for one procedure. */
+const ALIAS_CAP = 20;
 const SEARCH: JsonSchema = { type: "string", maxLength: 1024, description: "Keep only names containing this text" };
 
 function load(ctx: OpContext, path: unknown) {
@@ -117,13 +119,25 @@ export const inventorySymbols: Operation = {
     const l = load(ctx, args.path);
     const s = pickSlice(l.slices, args.arch);
     const fold = args.ignore_case === true;
-    const want = (x: Sym) =>
+    const known = ["function", "object", "tls"];
+    const among = (x: Sym) =>
       contains(x.name, args.search as string | undefined, fold) &&
-      (args.kind === "any" ||
-        x.kind === args.kind ||
-        (args.kind === "other" && !["function", "object", "tls"].includes(x.kind))) &&
       (args.defined === "any" || (args.defined === "defined") === x.defined);
+    const want = (x: Sym) =>
+      among(x) && (args.kind === "any" || x.kind === args.kind || (args.kind === "other" && !known.includes(x.kind)));
     const p = pageStream(s.symbols.filter(want), args);
+    const { coverage, limitations } = claim([s], otherSlices(l.slices, s, args.arch));
+    // a Mach-O file says of no undefined symbol what it is, an ELF file not of every one; a wasm import always has a kind
+    const unsaid = (x: Sym) => !x.defined && x.kind === "other" && l.format !== "wasm" && among(x);
+    const left = known.includes(String(args.kind)) ? s.symbols.filter(unsaid).length : 0;
+    if (left)
+      limitations.push(
+        `${left} undefined symbols are not in this list, for the file does not say what kind they are: kind=other lists them`,
+      );
+    if (args.kind === "tls" && l.format.startsWith("macho"))
+      limitations.push(
+        "the thread-local variables that a Mach-O file names are listed as kind=object, in section __thread_vars",
+      );
     return {
       data: { file: l.rel, format: l.format, arch: s.arch, items: p.items, page: p.page },
       text: [
@@ -133,16 +147,42 @@ export const inventorySymbols: Operation = {
             `  ${addressText(x)}  ${x.kind} ${x.bind}  ${x.name}${x.version ? `${x.versionHidden || !x.defined ? "@" : "@@"}${x.version}` : ""}${x.library ? `  [${x.library}]` : ""}${x.section ? `  (${x.section})` : ""}`,
         ),
       ].join("\n"),
-      ...claim([s]),
+      coverage,
+      limitations,
     };
   },
 };
+
+/** The names that function symbols give the start of each procedure, beside its own: in the order of the symbol
+ * table, each once. A procedure without any is not in the map. In an object file a start is an offset in a section. */
+function otherNames({ symbols: syms, procedures, places }: SymbolSlice): Map<Procedure, Set<string>> {
+  const starts = new Map<Region | null | undefined, Map<string, Procedure>>();
+  procedures.forEach((p, i) => {
+    const place = places?.procedures[i];
+    const here = starts.get(place);
+    if (here) here.set(p.addr, p);
+    else starts.set(place, new Map([[p.addr, p]]));
+  });
+  const others = new Map<Procedure, Set<string>>();
+  syms.forEach((x, i) => {
+    if (x.kind !== "function" || !x.defined || x.addr === null || x.name === "") return;
+    const place = places?.symbols[i];
+    // an absolute symbol is in no section, and so is one whose section number could not be found
+    if (place === null && x.section !== "*ABS*") return;
+    const p = starts.get(place)?.get(x.addr);
+    if (!p || p.name === x.name) return;
+    const names = others.get(p);
+    if (names) names.add(x.name);
+    else others.set(p, new Set([x.name]));
+  });
+  return others;
+}
 
 export const inventoryProcedures: Operation = {
   tool: "inventory",
   name: "inventory.procedures",
   summary:
-    "The procedures (functions) of a native binary with start address, size and name where known, merged from the tables reax reads: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.",
+    "The procedures (functions) of a native binary with start address, size and name where known, merged from the tables reax reads: symbols, ELF .eh_frame, PE exports, .pdata, entry point, TLS, CFG and SafeSEH tables, Mach-O function starts, wasm function bodies. Finds functions in stripped binaries. Filters by any of its names; pages with offset and limit.",
   input: {
     type: "object",
     properties: {
@@ -173,20 +213,29 @@ export const inventoryProcedures: Operation = {
     const s = pickSlice(l.slices, args.arch);
     const fold = args.ignore_case === true;
     const q = args.search as string | undefined;
-    const p = pageStream(
-      s.procedures.filter((x) => contains(x.name, q, fold)),
-      args,
-    );
+    const others = otherNames(s);
+    const found = (x: Procedure) =>
+      contains(x.name, q, fold) || [...(others.get(x) ?? [])].some((name) => contains(name, q, fold));
+    const p = pageStream(s.procedures.filter(found), args);
+    const long = p.items.filter((x) => (others.get(x)?.size ?? 0) > ALIAS_CAP).length;
+    const items: (Procedure & { aliases?: string[] })[] = p.items.map((x) => {
+      const names = others.get(x);
+      return names ? { ...x, aliases: [...names].slice(0, ALIAS_CAP) } : x;
+    });
     const unnamed = s.procedures.filter((x) => x.name === null).length;
-    const { coverage, limitations } = claim([s]);
-    if (q !== undefined && unnamed) limitations.push(`${unnamed} procedures have no name and cannot match a search`);
+    const nameless = s.procedures.filter((x) => x.name === null && !others.has(x)).length;
+    const more = long
+      ? [`${long} of the procedures asked for have over ${ALIAS_CAP} other names; a row has the first ${ALIAS_CAP}`]
+      : [];
+    const { coverage, limitations } = claim([s], [...otherSlices(l.slices, s, args.arch), ...more]);
+    if (q !== undefined && nameless) limitations.push(`${nameless} procedures have no name and cannot match a search`);
     return {
-      data: { file: l.rel, format: l.format, arch: s.arch, items: p.items, page: p.page },
+      data: { file: l.rel, format: l.format, arch: s.arch, items, page: p.page },
       text: [
         `${l.rel} ${s.arch}: ${p.page.total} procedures${unnamed ? ` (${unnamed} unnamed)` : ""}${p.page.next !== null ? `; next offset ${p.page.next}` : ""}`,
-        ...p.items.map(
+        ...items.map(
           (x) =>
-            `  ${x.addr}  ${x.size ?? "?"} bytes${partsText(x)}  ${x.name ?? `sub_${x.addr.slice(2)}`}  [${x.sources.join(",")}]${s.places ? `  (${x.section})` : ""}`,
+            `  ${x.addr}  ${x.size ?? "?"} bytes${partsText(x)}  ${x.name ?? `sub_${x.addr.slice(2)}`}${x.aliases ? ` (also ${x.aliases.join(", ")})` : ""}  [${x.sources.join(",")}]${s.places ? `  (${x.section})` : ""}`,
         ),
       ].join("\n"),
       coverage,
@@ -386,6 +435,7 @@ export const readSymbol: Operation = {
       throw new CoreError("bad_request", { field: "name", why: "exactly one of name or address" });
     const l = load(ctx, args.path);
     const s = pickSlice(l.slices, args.arch);
+    const others = otherSlices(l.slices, s, args.arch);
     const lay = layout(l.bytes, l.format).find((x) => x.arch === s.arch) ?? layout(l.bytes, l.format)[0]!;
     const offsetOf = offsetFinder(lay);
     const { places } = s;
@@ -428,6 +478,16 @@ export const readSymbol: Operation = {
           ? s.procedures
           : s.procedures.filter((_, i) => first.place && places?.procedures[i] === first.place);
       const proc = procs[0] ?? (first?.x.addr ? containing(beside, BigInt(first.x.addr)) : null);
+      const { coverage, limitations } = claim([s], [...others, ...more]);
+      if (!items.length && !procs.length) {
+        const c = `_${name}`;
+        if (l.format.startsWith("macho") && s.symbols.some((x) => x.name === c))
+          limitations.push(`the file has a symbol ${quote(c)}: in a Mach-O file the names of C functions start with _`);
+        const names = otherNames(s);
+        const nameless = s.procedures.filter((x) => x.name === null && !names.has(x)).length;
+        if (nameless)
+          limitations.push(`${nameless} procedures are listed without a name: the one asked for may be among them`);
+      }
       return {
         data: {
           file: l.rel,
@@ -452,7 +512,8 @@ export const readSymbol: Operation = {
                   : []),
               ].join("\n")
             : `${l.rel} ${s.arch}: no symbol named ${JSON.stringify(name)}`,
-        ...claim([s], more),
+        coverage,
+        limitations,
       };
     }
     const a = String(args.address).trim();
@@ -493,7 +554,7 @@ export const readSymbol: Operation = {
       }
     }
     const label = labelOf(proc, near, addr);
-    const { coverage, limitations } = claim([s], cut ? [several] : []);
+    const { coverage, limitations } = claim([s], [...others, ...(cut ? [several] : [])]);
     if (several && !cut) limitations.push(several);
     if (unsure) limitations.push(unsure);
     return {

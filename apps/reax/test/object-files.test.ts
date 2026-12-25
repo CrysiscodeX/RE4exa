@@ -616,6 +616,8 @@ const ranges = (r: Result) =>
 const PARTS_OF = (n: number) =>
   `${n} entries of .pdata may be parts of other functions: their unwind data could not be read, or leads to no listed function`;
 const NO_RANGE = (n: number) => `${n} entries of .pdata give no range inside a section of the image and were not read`;
+/** What is said of every x64 file with .pdata. */
+const LEAVES = ".pdata need not list a function that calls no other, so such functions may be missing here";
 
 test("[+RX-1/pe-chained] in an x64 PE a part that follows its function makes it longer, a part elsewhere is kept with it, and an address in either is in the function", async () => {
   const entries = KEYS[CHAINED_FIXTURE].entries as { begin: string; end: string; chainedTo: string | null }[];
@@ -695,7 +697,7 @@ test("[+RX-1/pe-chained] a chain is followed over several levels, past any count
       [0x1000, 0x30, 0x1100, 8],
       [0x1200, 0x20, 0x1300, 0x10, 0x1310, 8],
     ]);
-    assert.deepEqual([levels.coverage, levels.limitations], ["complete", []]);
+    assert.deepEqual([levels.coverage, levels.limitations], ["complete", [LEAVES]]);
     // a part before its function, as in code that a profile moved
     const before = pe([
       { begin: 0x1000, end: 0x1010, of: 1 },
@@ -727,7 +729,7 @@ test("[+RX-1/pe-chained] a chain is followed over several levels, past any count
       ]);
     assert.deepEqual(ranges(await run("inventory.procedures", by(2))), [[0x1000, 0x20]]);
     const longer = await run("inventory.procedures", by(3));
-    assert.deepEqual([ranges(longer).length, longer.limitations], [2, [PARTS_OF(1)]]);
+    assert.deepEqual([ranges(longer).length, longer.limitations], [2, [PARTS_OF(1), LEAVES]]);
   });
 });
 
@@ -752,11 +754,11 @@ test("[-RX-1/pe-chained] an entry whose unwind data cannot be read, or whose cha
         entries.map((e) => [e.begin, e.end - e.begin]),
         why,
       );
-      assert.deepEqual([r.coverage, r.limitations], ["partial", [PARTS_OF(n)]], why);
+      assert.deepEqual([r.coverage, r.limitations], ["partial", [PARTS_OF(n), LEAVES]], why);
     }
     // the unwind data of a function is not needed when no entry says it is a part
     const plain = await run("inventory.procedures", pe([own, lone]));
-    assert.deepEqual([ranges(plain).length, plain.coverage, plain.limitations], [2, "complete", []]);
+    assert.deepEqual([ranges(plain).length, plain.coverage, plain.limitations], [2, "complete", [LEAVES]]);
     // at most 1000 parts are given for one function, and then the result is not whole
     const split = (n: number) =>
       pe([own, ...Array.from({ length: n }, (_, i) => ({ begin: 0x2000 + i * 2, end: 0x2001 + i * 2, of: 0 }))]);
@@ -766,7 +768,7 @@ test("[-RX-1/pe-chained] an entry whose unwind data cannot be read, or whose cha
     assert.deepEqual([over.data.items.length, over.data.items[0].parts.length], [1, 1000]);
     assert.deepEqual(
       [over.coverage, over.limitations],
-      ["partial", ["1 functions have more than 1000 parts; the first 1000 are given"]],
+      ["partial", ["1 functions have more than 1000 parts; the first 1000 are given", LEAVES]],
     );
   });
 });
@@ -783,7 +785,7 @@ test("[-RX-1/coverage-overview] an x64 .pdata entry whose range is in no section
     ] as const)
       for (const op of ["inventory.procedures", "inventory.overview"]) {
         const r = await run(op, pe([own, { begin, end }]));
-        assert.deepEqual([r.coverage, r.limitations], ["partial", [NO_RANGE(1)]], `${op}: ${why}`);
+        assert.deepEqual([r.coverage, r.limitations], ["partial", [NO_RANGE(1), LEAVES]], `${op}: ${why}`);
         if (op === "inventory.procedures") assert.deepEqual(ranges(r), [[0x1000, 0x10]], why);
       }
     const last = await run("inventory.procedures", pe([own, { begin: 0x8ff0, end: 0x9000 }]));
@@ -821,7 +823,8 @@ function macho(symbols: [string, number][], starts?: number[]): Buffer {
   return b;
 }
 const MACHO_STARTS = "LC_FUNCTION_STARTS is absent or empty, so only functions with a symbol are listed, without sizes";
-const PE_STARTS = "this file has no .pdata, so only functions with an export are listed, without sizes";
+const PE_STARTS =
+  "this file has no .pdata, so only the functions that its exports, entry point and Control Flow Guard, SafeSEH and TLS tables give are listed, without sizes";
 const ELF_SIZES = (n: number) =>
   `the file records no size for ${n} functions, and nothing read whole in it lists every function start, so their sizes are not known`;
 /** An ELF file from elf() whose symbols are its dynamic ones: .symtab becomes .dynsym. */
@@ -935,7 +938,7 @@ test("[-RX-1/procedure-sizes] where the file does not list every start a size it
       const out = await run("read.symbol", mac, { address });
       assert.equal(out.data.procedure, null, `${address} is not in the section`);
     }
-    // a PE: with .pdata, the function that calls nothing; without it, or for another machine, all
+    // a PE: with .pdata, the function that calls nothing and the entry point; without it, or for another machine, all
     const dll = readFileSync(join(EXTRA, CHAINED_FIXTURE));
     const at = dll.readUInt32LE(0x3c);
     const without = Buffer.from(dll);
@@ -947,21 +950,27 @@ test("[-RX-1/procedure-sizes] where the file does not list every start a size it
       ["reax_whole", 25],
       ["reax_between", 8],
       ["reax_leaf", null],
+      [null, null],
     ]);
     const none = [
       ["reax_whole", null],
       ["reax_between", null],
       ["reax_leaf", null],
+      [null, null],
     ];
     assert.deepEqual(await sizes(without), [none, "complete", [PE_STARTS]]);
     assert.deepEqual(await sizes(arm), [
       none,
       "partial",
-      [".pdata for machine 0xaa64 is not read yet; only exports give procedures, and their sizes are not known"],
+      [
+        ".pdata for machine 0xaa64 is not read yet; only exports, the entry point and the Control Flow Guard, SafeSEH and TLS tables give procedures, and their sizes are not known",
+      ],
     ]);
-    // the entry point after reax_leaf is in no table: an address in it is not said to be reax_leaf
+    // an address after reax_leaf is not said to be in it, nor one after the entry point to be in that
+    const leaf = await run("read.symbol", dll, { address: "0x180001031" });
+    assert.match(leaf.text, /0x180001031 is reax_leaf\+0x1, if it is that long: its size is not known$/);
     const next = await run("read.symbol", dll, { address: "0x180001041" });
-    assert.match(next.text, /0x180001041 is reax_leaf\+0x11, if it is that long: its size is not known$/);
+    assert.match(next.text, /0x180001041 is sub_180001040\+0x1, if it is that long: its size is not known$/);
     // a function with a size ends there, listed starts or not
     assert.equal((await run("read.symbol", dll, { address: "0x18000102c" })).data.procedure, null);
     // ELF: dynamic symbols alone, and with an unwind table that could not be read whole

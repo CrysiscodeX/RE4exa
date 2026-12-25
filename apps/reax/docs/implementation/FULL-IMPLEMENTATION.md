@@ -44,6 +44,8 @@ sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses 
   lists the functions that have a symbol, without sizes, but does not read the unwind table; stripped
   Go programs for Linux and macOS, where the Go functions are not listed (`inventory.go` lists them);
   and stripped Linux files that keep a compressed symbol table (`.gnu_debugdata`).
+- **Go programs inside other files:** `inventory.go` lists only those of Go 1.18 and later that name
+  their version, and says nothing of the others. A C program with one in writable data is called Go.
 - **Very large programs are slow.** For a 127 MB program on a busy machine, storing its symbols took
   81 seconds and listing its strings 34.
 - **A running question can't be stopped early,** and other questions wait for it.

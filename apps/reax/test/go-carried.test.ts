@@ -180,6 +180,83 @@ test("[+rea.tool/inspect_go_binary] [+leanrea/LEAN-C28] other records in the pro
   }
 });
 
+test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] the first record in the program's own place is its own, also one that names no Go version, as obfuscators leave it; a later one there is another program's", async () => {
+  const NO_VERSION = "build information is there, but it names no Go version";
+  for (const [f, format, name, segment] of [
+    [LINUX, "elf", ".data", null],
+    [WINDOWS, "pe", ".data", null],
+    [MACOS, "macho", "__data", "__DATA"],
+  ] as const) {
+    const whole = await ask(extra(f!));
+    const at = section(extra(f!), format, name, segment).end - INNER.length;
+    const own = extra(f!).lastIndexOf(MAGIC);
+    assert.ok(own < at, "the program's own is the first of the two");
+    const b = put(extra(f!), at, INNER);
+    b.fill("x", own + 33, own + 33 + b[own + 32]!);
+    // without the names of the sections, so that both lie in the program's own place, its writable data
+    if (format === "elf") for (const o of [40, 44, 60]) b.fill(0, o, o + 4);
+    if (format === "macho")
+      for (let o = b.indexOf("__go"); o >= 0 && o < 4096; o = b.indexOf("__go", o + 1)) b.write("__xx", o, "latin1");
+    const r = await ask(b);
+    assert.equal(r.data.buildInfo.goVersion, null, f);
+    same({ ...r.data.buildInfo, goVersion: KEYS[f!].goVersion }, f!, `${f}: all but the version`);
+    assert.deepEqual([r.data.go, r.data.carried, r.data.items], [true, [inner(at)], whole.data.items], f);
+    const says = [...(format === "elf" ? ["no section headers"] : []), NO_VERSION];
+    assert.deepEqual([r.coverage, r.limitations], ["partial", says], f);
+    assert.match(r.lines[0]!, /^f: Go \(version unknown\), example\.com\//, f);
+  }
+  // the same in a section named after the build information
+  const code = { name: ".text", data: Buffer.alloc(16), addr: 0x1000n };
+  const two = { name: ".go.buildinfo", data: Buffer.concat([record("unknown", module("own")), INNER]), addr: 0x2000n };
+  const named = elf(EXEC, [code, two]);
+  const { data } = await ask(named);
+  assert.deepEqual([data.go, data.buildInfo.goVersion, data.buildInfo.path], [true, null, "own"]);
+  assert.deepEqual(data.carried, [inner(named.lastIndexOf(MAGIC))]);
+  assert.equal(goBuildInfo(named, layout(named, "elf")[0]!)?.path, "own");
+  // the first of 21 or 22 is its own, and at most 20 of the others are listed
+  for (const [n, more] of [
+    [21, false],
+    [22, true],
+  ] as const) {
+    const { b, at } = loading(Buffer.alloc(INNER.length * n, INNER), 6);
+    const r = goRecords(b, layout(b, "elf")[0]!);
+    const others = Array.from({ length: 20 }, (_, i) => inner(at + (i + 1) * INNER.length));
+    assert.deepEqual([r.own?.path, r.carried, r.more], ["example.com/inner", others, more], `${n} records`);
+  }
+  // one that starts in the last byte of the writable data is its own, and one that starts after it is not
+  const { b, at } = loading(Buffer.concat([Buffer.alloc(7), INNER]), 6);
+  const s = layout(b, "elf")[0]!;
+  for (const [fileSize, own, carried] of [
+    [8, "example.com/inner", []],
+    [7, undefined, [inner(at + 7)]],
+  ] as const) {
+    const r = goRecords(b, { ...s, segments: s.segments.map((x) => (x.offset === at ? { ...x, fileSize } : x)) });
+    assert.deepEqual([r.own?.path, r.carried], [own, carried], `${fileSize} bytes`);
+  }
+  // a Windows program that holds a copy of itself in writable data, here in place of its last section
+  const exe = extra(WINDOWS!);
+  const twice = Buffer.concat([exe, exe]);
+  const pe = exe.readUInt32LE(0x3c);
+  const last = pe + 24 + exe.readUInt16LE(pe + 20) + (exe.readUInt16LE(pe + 6) - 1) * 40;
+  for (const [o, v] of [
+    [8, exe.length],
+    [16, exe.length],
+    [20, exe.length],
+    [36, 0xc000_0040],
+  ] as const)
+    twice.writeUInt32LE(v, last + o);
+  const [whole, self] = [await ask(exe), await ask(twice)];
+  const { goVersion, path } = KEYS[WINDOWS!];
+  const copy = { offset: exe.length + exe.indexOf(MAGIC), goVersion, path };
+  assert.deepEqual([{ ...self.data, carried: [] }, self.data.carried], [whole.data, [copy]]);
+  // the same program cut in the middle of .data
+  const { at: from, end } = section(exe, "pe", ".data");
+  const cut = await ask(exe.subarray(0, (from + end) >> 1));
+  same(cut.data.buildInfo, WINDOWS!, "cut in .data");
+  const past = "6 sections or segments run past the end of the file and could not be searched";
+  assert.deepEqual([cut.data.go, cut.data.carried, cut.limitations], [true, [], [past]]);
+});
+
 test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] [-leanrea/LEAN-C28] a C program that carries a Go program is not a Go binary: what it carries is listed, and the result is complete", async () => {
   // a record in read-only data; an installer, which has the program after its own end
   const rodata = section(C, "elf", ".rodata").at;
@@ -395,7 +472,7 @@ test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] at most 20 carried recor
   }
 });
 
-test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of false function tables take under 2 seconds of processor time, also where a hundred segments overlap", () => {
+test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of false function tables take under 2 seconds of processor time, also where each names a version of 4096 bytes or a hundred segments overlap", () => {
   const MB = 1 << 20;
   const quick = <T>(what: string, f: () => T): T => {
     const start = process.cpuUsage();
@@ -408,11 +485,17 @@ test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of fal
     return r;
   };
   const fill = (x: Buffer) => Buffer.alloc(16 * MB, x);
+  // two records in 52 bytes: 16 for the start of each, then for each a length of 4096 and the first letters of a version,
+  // which runs on over the records after it
+  const head = [...MAGIC, 8, 2];
+  const long = [0x80, 0x20, 0x67, 0x6f];
+  const overlapping = Buffer.from([...head, ...head, ...long, ...Array.from({ length: 12 }, () => 0), ...long]);
   for (const [what, x, listed] of [
     ["false magics", Buffer.concat([MAGIC, Buffer.from([8, 1])]), 0],
     ["records without a version", record("unknown", ""), 0],
     ["records", record("go1.27.5", ""), 20],
     ["records whose text runs to the end", record("go1.27.5", "path\tx", [0xff, 0xff, 0xff, 0x7f]), 20],
+    ["records that overlap, with versions of 4096 bytes", overlapping, 20],
   ] as const)
     for (const flags of [4, 6]) {
       const { b } = loading(fill(x), flags);
@@ -423,6 +506,18 @@ test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of fal
         [listed, listed > 0, flags === 6 && x.length !== 16],
       );
     }
+  // records of Go 1.13 to 1.17 in the writable data that all point at one version of 4096 bytes, which follows them
+  {
+    const strings = 0x7000_0000 + 16 * MB;
+    const pointers = Buffer.concat([MAGIC, Buffer.from([8, 0]), Buffer.alloc(16)]);
+    for (const o of [16, 24]) pointers.writeBigUInt64LE(BigInt(strings), o);
+    const string = Buffer.alloc(16);
+    string.writeBigUInt64LE(BigInt(strings + 16));
+    string.writeBigUInt64LE(4096n, 8);
+    const { b } = loading(Buffer.concat([fill(pointers), string, Buffer.from(`go${"1".repeat(4094)}`)]), 6);
+    const r = quick("records that share a version", () => goRecords(b, layout(b, "elf")[0]!));
+    assert.deepEqual([r.own?.goVersion?.length, r.carried, r.more], [4096, [], false]);
+  }
   // each fails the last check: its addresses do not ascend
   for (const le of [true, false]) {
     const { b } = loading(fill(table(4, le, (w) => (w[3] = 0)).subarray(0, 24)));

@@ -161,7 +161,7 @@ Ledger rows: `rea.tool/list_names`.
 
 ### `inventory.procedures`
 
-The procedures (functions) of a native binary with start address, size and name where known, merged from the tables reax reads: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.
+The procedures (functions) of a native binary with start address, size and name where known, merged from the tables reax reads: symbols, ELF .eh_frame, PE exports, .pdata, entry point, TLS, CFG and SafeSEH tables, Mach-O function starts, wasm function bodies. Finds functions in stripped binaries. Filters by any of its names; pages with offset and limit.
 
 Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
@@ -340,7 +340,7 @@ Ledger rows: `rea.tool/inspect_go_binary`, `leanrea/LEAN-C21`, `leanrea/LEAN-C28
 
 ### `inventory.rust`
 
-A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
+A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one (rust: false means that none was found). Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
 
 Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
@@ -463,7 +463,7 @@ Effect: read. Cost: cheap. Output from the target is untrusted (inside the untru
 | `path` | string (≤ 4096 chars) | yes |  | File path inside the workspace |
 | `address` | string (≤ 24 chars) | no |  | A virtual address, hex ("0x1000") or decimal |
 | `offset` | integer (≥ 0) | no |  | A file offset |
-| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted |
+| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary, by its arch (arm64 is aarch64); if omitted, the offset's or the first |
 
 Example: Where .text of a PE DLL starts in the file.
 

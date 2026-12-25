@@ -263,6 +263,130 @@ test("wasm.info: sections, imports and exports; components and bad sections are 
   );
 });
 
+/** V8's reader of modules, which shares no code with parseWasm. The type libraries in use here do not declare it. */
+interface V8Wasm {
+  validate(b: Uint8Array): boolean;
+  Module: { new (b: Uint8Array): object; imports(m: object): { module: string; name: string; kind: string }[] };
+}
+const V8 = (globalThis as unknown as { WebAssembly: V8Wasm }).WebAssembly;
+const uleb = (v: number): number[] => (v < 0x80 ? [v] : [(v & 0x7f) | 0x80, ...uleb(v >>> 7)]);
+const wasmName = (s: string) => [...uleb(Buffer.byteLength(s)), ...Buffer.from(s)];
+/** A module with a function type and a struct type whose import section says `count` and holds an import from "m" for
+ * each of `types` (its kind and type), named by its place, and then `after`. */
+function importing(types: number[][], count = types.length, after: number[] = []): Uint8Array {
+  const body = [...uleb(count), ...types.flatMap((t, i) => [1, 0x6d, ...wasmName(`${i}`), ...t]), ...after];
+  const section = [2, ...uleb(body.length), ...body];
+  return Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 2, 0x60, 0, 0, 0x5f, 0, ...section]);
+}
+/** The abstract heap types, exn to noexn. */
+const HEAP = Array.from({ length: 12 }, (_, i) => 0x69 + i);
+
+test("wasm.info: every form an import's type has in the core specification 3.0 is read, as V8 reads it", () => {
+  const most = [...Array(9).fill(0xff), 1]; // 2^64 - 1
+  const limits = [
+    [0, 1],
+    [1, 1, 2],
+    [4, 1],
+    [5, 1, 0x80, 1],
+  ];
+  const forms = [
+    [0, 0],
+    [0, 0x80, 0x80, 0x80, 0x80, 0], // the same index in 5 bytes
+    ...[0x7f, 0x7e, 0x7d, 0x7c, 0x7b, ...HEAP].flatMap((t) => [0, 1].map((mutable) => [3, t, mutable])),
+    ...[0, 1, ...HEAP].flatMap((h) => [0x63, 0x64].map((ref) => [3, ref, h, 0])),
+    [3, 0x64, 0x81, 0x80, 0x80, 0x80, 0, 0], // type 1 in 5 bytes
+    ...HEAP.map((t) => [1, t, 0, 1]),
+    ...[...limits, [5, 1, ...most]].map((l) => [1, 0x63, 0, ...l]),
+    ...[...limits, [3, 1, 2], [7, 1, 2]].map((l) => [2, ...l]),
+    [4, 0, 0],
+    [0, 0],
+  ];
+  const b = importing(forms);
+  assert.ok(V8.validate(b));
+  const kind = (k: string) => (k === "function" ? "func" : k);
+  const v8 = (x: Uint8Array) => V8.Module.imports(new V8.Module(x)).map((i) => ({ ...i, kind: kind(i.kind) }));
+  const { imports } = parseWasm(b);
+  assert.deepEqual(imports, v8(b));
+  assert.deepEqual([...new Set(imports.map((i) => i.kind))].sort(), ["func", "global", "memory", "table", "tag"]);
+  // V8 wants a maximum on a shared memory and takes no shared table, and here no type 5 or 1000000
+  const others: [string, ...number[]][] = [
+    ["memory", 2, 2, 1],
+    ["memory", 2, 6, 1],
+    ["table", 1, 0x70, 2, 1],
+    ["table", 1, 0x70, 3, 1, 2],
+    ["table", 1, 0x70, 6, 1],
+    ["table", 1, 0x70, 7, 1, 2],
+    ["table", 1, 0x63, 5, 5, 0, ...most],
+    ["global", 3, 0x63, 0xc0, 0x84, 0x3d, 0],
+    ["global", 3, 0x64, 0xff, 0xff, 0xff, 0xff, 0x0f, 0], // 2^32 - 1, the last index
+    ["func", 0, 0],
+  ];
+  assert.deepEqual(
+    parseWasm(importing(others.map(([, ...type]) => type as number[]))).imports.map((i) => i.kind),
+    others.map(([k]) => k),
+  );
+  // a name can be longer than 65,536 bytes, and can start with U+FEFF
+  const names = ["x".repeat(70_000), "\ufeff", "\ufeffx"];
+  const body = [...uleb(3), ...names.flatMap((n) => [1, 0x6d, ...wasmName(n), 0, 0])];
+  const named = Uint8Array.from([...importing([]).subarray(0, 16), 2, ...uleb(body.length), ...body]);
+  const read = parseWasm(named).imports;
+  assert.deepEqual(read, v8(named));
+  assert.deepEqual(
+    read.map((i) => i.name),
+    names,
+  );
+});
+
+test("wasm.info: an import of an unknown encoding, and bytes after the last import, are probe_failed", () => {
+  const good = [0, 0];
+  const refuses = (b: Uint8Array, why: string) =>
+    assert.throws(
+      () => parseWasm(b),
+      (e) => isCoreError(e, "probe_failed") && (e.detail as { reason: string }).reason === `wasm: ${why}`,
+      why,
+    );
+  for (const [type, why] of [
+    [[3, 0x40, 0], "unknown value type 0x40"],
+    [[3, 0x68, 0], "unknown value type 0x68"],
+    [[3, 0x75, 0], "unknown value type 0x75"],
+    [[3, 0x05, 0], "unknown value type 0x05"],
+    [[1, 0x7f, 0, 1], "unknown reference type 0x7f"],
+    [[3, 0x64, 0x40, 0], "unknown heap type 0x40"],
+    [[3, 0x63, 0x62, 0], "unknown heap type 0x62"],
+    [[1, 0x64, 0x65, 0, 1], "unknown heap type 0x65"],
+    [[3, 0x64, 0x64, 0x70, 0], "unknown heap type 0x64"],
+    [[3, 0x64, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0], "unknown heap type 0x8080808080"], // 6 bytes
+    [[3, 0x64, 0x80, 0x80, 0x80, 0x80, 0x10, 0], "unknown heap type 0x8080808010"], // negative in 33 bits
+    [[3, 0x64, 0x80, 0x40, 0], "unknown heap type 0x8040"],
+    [[2, 8, 1], "unknown limits flags 0x08"],
+    [[2, 0x80, 0, 1], "unknown limits flags 0x80"],
+    [[3, 0x7f, 2], "unknown global mutability 0x02"],
+    [[4, 1, 0], "unknown tag attribute 0x01"],
+    [[5, 0], "unknown import kind 5"],
+    [[0, 0x80, 0x80, 0x80, 0x80, 0x80, 0], "LEB128 too long"],
+  ] as [number[], string][]) {
+    const b = importing([good, type, good]);
+    assert.equal(V8.validate(b), false, why);
+    refuses(b, why);
+  }
+  // the end of the section inside a type, though another section follows it
+  for (const cut of [[3], [3, 0x7f], [3, 0x64], [3, 0x64, 0x80], [1, 0x70, 1, 1], [2], [4, 0], [0, 0x80]])
+    refuses(Uint8Array.from([...importing([good, cut]), 3, 1, 0]), "read past section end");
+  refuses(importing([good], 2), "read past section end");
+  const more = importing([good, good], 2, [0]);
+  assert.equal(V8.validate(more), false);
+  refuses(more, "the import section has 1 bytes after its last import");
+  refuses(importing([good, good], 1), "the import section has 6 bytes after its last import");
+  // at its limit of 1,000,000 imports the reader stops: what follows is no error, and the count says that they are more
+  const many = (n: number, listed: number) => {
+    const body = Buffer.concat([Buffer.from(uleb(listed)), Buffer.alloc(n * 4)]); // functions "" from ""
+    return Buffer.concat([importing([]).subarray(0, 16), Buffer.from([2, ...uleb(body.length)]), body]);
+  };
+  assert.deepEqual(parseWasm(many(1_000_001, 1_000_001), 1).declared, { imports: 1_000_001 });
+  assert.deepEqual(parseWasm(many(1_000_000, 1_000_000), 1).modules, [""]);
+  refuses(many(1_000_001, 1_000_000), "the import section has 4 bytes after its last import");
+});
+
 /** Appends `extra` to a makePe64 file without exports, inside its last section; `at` is its RVA. */
 function growPe(b: Uint8Array, extra: (at: number) => Buffer): Buffer {
   const at = 0x2000 + b.length - 0x400; // .idata: RVA 0x2000, file offset 0x400

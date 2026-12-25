@@ -439,6 +439,27 @@ test("[-RX-PM/index-search] a digest that was never indexed gives pm_not_indexed
   }
 });
 
+test("[-RX-PM/index-search] an answer without a row says that only stored names are found, with a query or without one; an answer with rows says nothing", async () => {
+  const h = homeDir();
+  try {
+    const ctx = ctxFor(h.home, BIN);
+    const [path, stripped] = ["hello-x86_64-linux-gnu.2.28-g", "hello-x86_64-linux-musl-s"];
+    for (const p of [path, stripped]) await runOperation("session.index", { path: p }, ctx);
+    const said = async (args: Record<string, unknown>) => {
+      const r = await runOperation("search.symbols", { path, ...args }, ctx);
+      return [(r.data as { page: { total: number } }).page.total > 0, r.coverage, r.limitations];
+    };
+    const note =
+      "only names that session.index stored are found here: its answer says what of the file it did not read";
+    assert.deepEqual(await said({ query: "no such name" }), [false, "complete", [note]]);
+    assert.deepEqual(await said({ query: "reax_" }), [true, "complete", []]);
+    assert.deepEqual(await said({}), [true, "complete", []]);
+    assert.deepEqual(await said({ path: stripped }), [false, "complete", [note]]);
+  } finally {
+    h.done();
+  }
+});
+
 test("[-RX-PM/index-search] FTS5 syntax in a query is matched literally; a query with NUL is refused with bad_request, never a raw SQLite error", async () => {
   const h = homeDir();
   try {

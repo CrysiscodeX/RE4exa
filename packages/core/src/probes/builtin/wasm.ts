@@ -2,7 +2,7 @@
 
 import type { Json } from "../../evidence/jcs.ts";
 import { type Finding, findingKey } from "../../evidence/record.ts";
-import { type AssayProbe, bytesAt, fail, u32, utf8 } from "../util.ts";
+import { type AssayProbe, bytesAt, fail, u32 } from "../util.ts";
 import { pastCap } from "./elf.ts";
 
 const SECTION_NAMES = [
@@ -28,6 +28,8 @@ const WASM_CAP = 256 * 1024 * 1024;
 const LISTED = 256;
 /** Most imports read. Those that are not listed are read for their modules. */
 const IMPORTS_READ = 1_000_000;
+/** U+FEFF at the start of a name is a character of it. */
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export interface WasmInfo {
   version: number;
@@ -75,16 +77,54 @@ class Cur {
   /** The name at the cursor, or "" when it is only passed over. */
   name(wanted = true): string {
     const n = this.leb();
-    if (n > 65_536 || this.p + n > this.end) fail("wasm: name past section end", { offset: this.p });
-    const s = wanted ? utf8(this.b.subarray(this.p, this.p + n)) : "";
+    if (this.p + n > this.end) fail("wasm: name past section end", { offset: this.p });
+    const s = wanted ? utf8.decode(this.b.subarray(this.p, this.p + n)) : "";
     this.p += n;
     return s;
   }
+  /** Passes over a number whose value is not used: a 64-bit limit can be more than a JavaScript number holds. */
+  skip(most: number): void {
+    for (let i = 0; i < most; i++) if ((this.byte() & 0x80) === 0) return;
+    fail("wasm: LEB128 too long", { offset: this.p });
+  }
+  /** The next byte, if `ok` takes it. An unknown encoding is an error: how long it is, and so where what follows it
+   * starts, is not known. */
+  known(what: string, ok: (v: number) => boolean): number {
+    const v = this.byte();
+    if (!ok(v)) fail(`wasm: unknown ${what} 0x${v.toString(16).padStart(2, "0")}`, { offset: this.p - 1 });
+    return v;
+  }
+  /** A reference type, or one of the `other` types. */
+  type(what: string, other: (v: number) => boolean): void {
+    const abstract = (v: number) => v >= 0x69 && v <= 0x74; // the heap types exn to noexn
+    const t = this.known(what, (v) => v === 0x63 || v === 0x64 || abstract(v) || other(v));
+    if (t !== 0x63 && t !== 0x64) return;
+    const from = this.p;
+    let c = this.byte();
+    if (abstract(c)) return;
+    // a type index: a signed number of 33 bits, in at most 5 bytes, that is not negative
+    while (c & 0x80 && this.p < from + 5) c = this.byte();
+    if (c > (this.p === from + 5 ? 0x0f : 0x3f))
+      fail(`wasm: unknown heap type 0x${Buffer.from(this.b.subarray(from, this.p)).toString("hex")}`, { offset: from });
+  }
   limits(): void {
-    const flags = this.leb();
-    const wide = (flags & 4) !== 0;
-    this.leb(wide ? 10 : 5);
-    if (flags & 1) this.leb(wide ? 10 : 5);
+    const flags = this.known("limits flags", (v) => v <= 7);
+    for (let i = 0; i <= (flags & 1); i++) this.skip(flags & 4 ? 10 : 5);
+  }
+  /** The kind of an import, after which its type is passed over: both as the core specification 3.0 writes them (binary
+   * format, 5.3 and 5.5.5). */
+  importKind(): string {
+    const kind = this.byte();
+    if (kind > 4) fail(`wasm: unknown import kind ${kind}`, { offset: this.p - 1 });
+    if (kind === 1) this.type("reference type", () => false);
+    if (kind === 1 || kind === 2) this.limits();
+    if (kind === 3) {
+      this.type("value type", (v) => v >= 0x7b && v <= 0x7f);
+      this.known("global mutability", (v) => v <= 1);
+    }
+    if (kind === 4) this.known("tag attribute", (v) => v === 0);
+    if (kind === 0 || kind === 4) this.skip(5);
+    return KINDS[kind]!;
   }
 }
 
@@ -114,27 +154,18 @@ export function parseWasm(b: Uint8Array, cap = 10_000): WasmInfo {
     } else if (id === 2) {
       const n = c.leb();
       all.imports += n;
-      for (let i = 0; i < n && importsRead < IMPORTS_READ; i++, importsRead++) {
+      let i = 0;
+      for (; i < n && importsRead < IMPORTS_READ; i++, importsRead++) {
         const listed = out.imports.length < cap;
         const module = c.name(modules.size <= cap);
         const name = c.name(listed);
-        const kind = c.byte();
-        if (kind === 0) c.leb();
-        else if (kind === 1) {
-          c.byte();
-          c.limits();
-        } else if (kind === 2) c.limits();
-        else if (kind === 3) {
-          c.byte();
-          c.byte();
-        } else if (kind === 4) {
-          c.byte();
-          c.leb();
-        } else fail("wasm: unknown import kind", { kind });
+        const kind = c.importKind();
         modules.add(module);
-        if (listed) out.imports.push({ module, name, kind: KINDS[kind]! });
+        if (listed) out.imports.push({ module, name, kind });
         else out.truncated = true;
       }
+      // not where the reader stopped at its limit
+      if (i === n && c.p < end) fail(`wasm: the import section has ${end - c.p} bytes after its last import`);
     } else if (id === 7) {
       const n = c.leb();
       all.exports += n;
@@ -173,7 +204,7 @@ export function wasmCuts(w: WasmInfo): string[] {
 
 export const wasmInfo: AssayProbe = {
   id: "wasm.info",
-  version: "2", // 2: every list that is cut is a limitation, with how many the module declares
+  version: "3", // 2: every list that is cut is a limitation, with how many the module declares; 3: typed references in imports are read
   predicate: "wasm.info",
   summary: "WebAssembly sections, imports (module/name/kind) and exports",
   appliesTo: (i) => i.format === "wasm",

@@ -130,7 +130,11 @@ test("[+rea.tool/list_procedures] an x64 .pdata table inside its section gives e
     r.items.map(({ addr, size }) => ({ addr, size })),
     expected(N),
   );
-  assert.ok(r.items.every((x) => x.sources.length === 1 && x.sources[0] === "pdata"));
+  // the file's entry point is the first function
+  assert.deepEqual(
+    r.items.map((x) => x.sources),
+    expected(N).map((_, i) => (i ? ["pdata"] : ["pdata", "entry"])),
+  );
   assert.deepEqual(r.notes, []);
 });
 

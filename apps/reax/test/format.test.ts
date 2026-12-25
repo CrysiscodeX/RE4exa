@@ -566,6 +566,100 @@ test("[+RX-1/output-formats] --filter-output keeps the named paths (and page), a
   assert.match(j.limitations.join(" "), /missing matched nothing/);
 });
 
+test("[+RX-1/output-formats] --filter-output: a path that some rows do not have changes nothing in those rows, in whatever order the paths are", () => {
+  const items = [
+    { addr: "0x1", name: "a", aliases: ["b"], parts: [{ addr: "0x9", size: 1 }] },
+    { addr: "0x2", name: null },
+    { addr: "0x3", name: "c", parts: [{ addr: "0x8" }] },
+  ];
+  const kept = (...paths: string[]) => (filterOutput({ items }, paths).data as { items: unknown[] }).items;
+  const paths = ["items.addr", "items.name", "items.aliases", "items.parts.size"];
+  const orders = paths.flatMap((_, i) => [
+    paths.toSpliced(i, 1, ...paths.slice(i)),
+    paths.slice(i).concat(paths.slice(0, i)),
+  ]);
+  for (const order of [...orders, paths.toReversed()])
+    assert.deepEqual(
+      kept(...order),
+      [
+        { addr: "0x1", name: "a", aliases: ["b"], parts: [{ size: 1 }] },
+        { addr: "0x2", name: null },
+        { addr: "0x3", name: "c" },
+      ],
+      `${order}`,
+    );
+  // the names that functions have beside their own: most have none
+  const rows = (filter: string): ({ addr?: string; name?: string; aliases?: string[] } | null)[] => {
+    const op = ["op", "inventory.procedures", "path=sections-x86_64-linux-gnu.o"];
+    const ws = join(REAX, "fixtures", "extra");
+    const r = cli(...op, "--workspace", ws, "--format", "json", "--filter-output", filter);
+    assert.equal(r.code, 0, r.err);
+    return JSON.parse(r.out).data.items;
+  };
+  const some = rows("items.addr,items.name,items.aliases");
+  assert.deepEqual(some, rows("items.aliases,items.name,items.addr"));
+  assert.ok(some.every((x) => x?.addr && x.name));
+  assert.deepEqual([some.some((x) => x?.aliases), some.every((x) => x?.aliases)], [true, false]);
+});
+
+test("[-RX-1/output-formats] --filter-output: a row that has none of the paths is null, so that the others keep their places, and a value that is null stays null", () => {
+  const items = [{ a: 1 }, { b: 2 }, null, { a: null }, { c: { d: null } }, { c: 3 }];
+  for (const paths of [
+    ["items.a", "items.c.d"],
+    ["items.c.d", "items.a"],
+  ])
+    assert.deepEqual(filterOutput({ items }, paths).data, {
+      items: [{ a: 1 }, null, null, { a: null }, { c: { d: null } }, null],
+    });
+  // a path to the whole row, and one into it
+  for (const paths of [
+    ["items", "items.a"],
+    ["items.a", "items"],
+  ])
+    assert.deepEqual(filterOutput({ items }, paths).data, { items });
+});
+
+test("[+RX-1/output-formats] --filter-output: a numbered element beside other paths keeps what each of them names, whatever their order", () => {
+  const items = [
+    { a: 1, b: [{ c: 1, d: 2 }, { c: 3 }] },
+    { a: 2, b: [] },
+    { a: 3, b: [{ d: 4 }] },
+  ];
+  for (const [paths, want] of [
+    [
+      ["items.a", "items.0.b"],
+      [{ a: 1, b: items[0]!.b }, { a: 2 }, { a: 3 }],
+    ],
+    [
+      ["items.0.a", "items.2.a"],
+      [{ a: 1 }, { a: 3 }],
+    ],
+    [
+      ["items.0.a", "items.0.b.1", "items.2.b.d"],
+      [{ a: 1, b: [{ c: 3 }] }, { b: [{ d: 4 }] }],
+    ],
+    [
+      ["items.1", "items.2.b.0.d"],
+      [items[1], { b: [{ d: 4 }] }],
+    ],
+    [
+      ["items.b.0.c", "items.2.a"],
+      [{ b: [{ c: 1 }] }, null, { a: 3 }],
+    ],
+    [
+      ["items.b.0.d", "items.b.c"],
+      [{ b: [{ c: 1, d: 2 }, { c: 3 }] }, null, { b: [{ d: 4 }] }],
+    ],
+    [["items", "items.1.a"], items],
+  ] as [string[], unknown][])
+    for (const order of [paths, paths.toReversed()])
+      assert.deepEqual(filterOutput({ items }, order), { data: { items: want }, unmatched: [] }, `${order}`);
+  assert.deepEqual(filterOutput({ items }, ["items.7.a", "items.1.a"]), {
+    data: { items: [{ a: 2 }] },
+    unmatched: ["items.7.a"],
+  });
+});
+
 test("[+RX-1/output-formats] --llms lists every operation with its arguments and an example that runs", (t) => {
   const r = cli("--llms");
   assert.equal(r.code, 0, r.err);

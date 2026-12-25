@@ -2,7 +2,8 @@
 // - ELF: llvm-nm --format=sysv (.symtab) and llvm-nm -D --format=sysv (.dynsym, with versions);
 //   llvm-dwarfdump --eh-frame for each FDE's range; llvm-readobj --file-headers for the entry;
 // - Mach-O: llvm-nm -n per architecture; llvm-objdump --macho --private-headers for LC_MAIN;
-// - PE: llvm-readobj --coff-exports, --coff-imports and --unwind (.pdata), --file-headers;
+// - PE: llvm-readobj --coff-exports, --coff-imports and --unwind (.pdata), --file-headers; for the TLS
+//   callbacks --coff-tls-directory, which says where their list is, and llvm-objdump -s, its bytes;
 // - wasm: llvm-readobj --symbols and llvm-nm.
 // The keys of the fixtures about functions (bench/oracle/functions.json): objectKey, for an ELF object
 // file, from GNU readelf (binutils) -SW and -Ws; chainedKey, for x64 .pdata with chained entries, from
@@ -71,6 +72,23 @@ function blocks(text: string, kind: string): Record<string, string[]>[] {
     i = j;
   }
   return out;
+}
+
+/** The addresses of a 64-bit PE's TLS callbacks, up to the 0 that ends their list. */
+function tlsCallbacks(path: string): string[] {
+  const at = /AddressOfCallBacks: (0x[0-9A-Fa-f]+)/.exec(llvm("llvm-readobj", ["--coff-tls-directory", path]))?.[1];
+  if (!at || BigInt(at) === 0n) return [];
+  // each line has the address of 16 bytes, the bytes in groups of 4, and their text
+  const lines = new Map<bigint, string>();
+  for (const [, a, bytes] of llvm("llvm-objdump", ["-s", path]).matchAll(/^ ([0-9a-f]+) ((?:[0-9a-f]+ ){4}) /gm))
+    lines.set(BigInt(`0x${a}`), bytes!.replaceAll(" ", ""));
+  const out: string[] = [];
+  for (let a = BigInt(at); ; a += 8n) {
+    const from = Number(a % 16n) * 2;
+    const word = Buffer.from(lines.get(a - (a % 16n))!.slice(from, from + 16), "hex").readBigUInt64LE();
+    if (word === 0n) return out;
+    out.push(`0x${word.toString(16)}`);
+  }
 }
 
 /** The sections and symbols of an ELF object file, as GNU readelf prints them. Every line of both
@@ -228,6 +246,7 @@ export function symbolsKey(path: string, format: string, arches: string[]) {
             return { addr: `0x${s.toString(16)}`, size: Number(e - s) };
           }),
           entry: ep ? `0x${(base + ep).toString(16)}` : null,
+          tls: tlsCallbacks(path),
           imageBase: `0x${base.toString(16)}`,
         },
       ],

@@ -36,6 +36,19 @@ const NOT_READ = {
 const unwind = (names: string[]) => (names.length > 1 ? NOT_READ.more(names) : NOT_READ.one(names[0]!));
 const GO = (name: string) => `the Go function table (${name}) also has function starts and was not read`;
 const LISTED = " here: use inventory.go";
+/** What is said of an ELF file whose functions cover less than half of its code. */
+const COVER = (share: string) =>
+  `the functions listed cover ${share} % of the code; the tables read here do not say where the others start`;
+/** The same when the size of one of them is not known. */
+const COVER_SIZED = (share: string) =>
+  `the functions listed whose size is known cover ${share} % of the code; the tables read here do not say where functions that are not listed start`;
+/** What is said of a Windows file without .pdata, of an x64 one with it, and of its functions without a size. */
+const NO_PDATA =
+  "this file has no .pdata, so only the functions that its exports, entry point and Control Flow Guard, SafeSEH and TLS tables give are listed, without sizes";
+const LEAVES = ".pdata need not list a function that calls no other, so such functions may be missing here";
+const UNSIZED = (n: number) =>
+  `${n} functions are known only by a table that gives no sizes (exports, the entry point, or the Control Flow Guard, SafeSEH or TLS tables)`;
+const GO_PE = "the Go function table also has function starts and was not read";
 
 /** Calls `body` with a function that runs an operation on given bytes, in a temporary directory. */
 async function withDir(body: (run: Run) => Promise<void>) {
@@ -318,7 +331,8 @@ test("[-RX-1/coverage-overview] a Go program without a symbol table is partial, 
   await withDir(async (run) => {
     const listed = async (b: Buffer) => (await run("inventory.go", b, { limit: 1 })).data.page.total;
     const linux = extra("go-hello-x86_64-linux");
-    await agree(run, linux, "partial", [GO(".gopclntab") + LISTED, STRIPPED], "a stripped Linux program");
+    const rest = [STRIPPED, COVER("less than 0.1")];
+    await agree(run, linux, "partial", [GO(".gopclntab") + LISTED, ...rest], "a stripped Linux program");
     assert.ok((await listed(linux)) > 1000);
     // the macOS program, whose symbol table names every function, with none and with a few of its symbols
     const mac = extra("go-symtab-aarch64-macos");
@@ -337,9 +351,10 @@ test("[-RX-1/coverage-overview] a Go program without a symbol table is partial, 
     intel.writeUInt32LE(0x01000007, 4);
     const first = `${GO("__gopclntab")} here: use inventory.go, which reads the file's first slice`;
     const fat = universal([arm, intel]);
+    const skipped = "only the aarch64 slice was looked at; the file also has x86_64: name one with arch";
     for (const op of ["inventory.symbols", "inventory.procedures"]) {
       const r = await run(op, fat);
-      assert.deepEqual([r.coverage, r.limitations], ["partial", [first, STARTS]], `${op}: a universal binary`);
+      assert.deepEqual([r.coverage, r.limitations], ["partial", [skipped, first, STARTS]], `${op}: a universal binary`);
     }
     // the overview is about both slices, and names the one that each note is about
     const both = await run("inventory.overview", fat);
@@ -354,7 +369,7 @@ test("[-RX-1/coverage-overview] a Go program without a symbol table is partial, 
     // a table of a version that inventory.go does not read: of an older Go, or changed on purpose
     const other = Buffer.from(linux);
     other.writeUInt32LE(0xfffffffb, other.indexOf(Buffer.from([0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8])));
-    await agree(run, other, "partial", [GO(".gopclntab"), STRIPPED], "another version");
+    await agree(run, other, "partial", [GO(".gopclntab"), ...rest], "another version");
     assert.equal(await listed(other), 0);
     // the section's name in position-independent files up to Go 1.25; a debug-only copy of it, and one past the
     // end of the file
@@ -367,22 +382,54 @@ test("[-RX-1/coverage-overview] a Go program without a symbol table is partial, 
   });
 });
 
+test("[-RX-1/coverage-overview] a stripped Go program for Linux is partial and names Go's function table, which inventory.go reads, also when the linker named no section after it", async () => {
+  await withDir(async (run) => {
+    const rest = [STRIPPED, COVER("less than 0.1")];
+    // the system's linker makes the table a part of .data.rel.ro in a position-independent program
+    const b = extra("go-hello-x86_64-linux");
+    const { total } = (await run("inventory.go", b, { limit: 1 })).data.page;
+    b.write(".rodata.go", b.lastIndexOf(".gopclntab\0", undefined, "latin1"), "latin1");
+    await agree(run, b, "partial", [GO_PE + LISTED, ...rest], "by its build information");
+    assert.equal((await run("inventory.go", b, { limit: 1 })).data.page.total, total);
+    const mark = Buffer.from("\xff Go buildinf:", "latin1");
+    assert.equal(b.indexOf(mark), b.lastIndexOf(mark));
+    b.fill(0, b.indexOf(mark), b.indexOf(mark) + mark.length);
+    await agree(run, b, "partial", [GO_PE + LISTED, ...rest], "by its module data, without build information");
+    // no module data agrees with a table that counts one function more
+    b.writeUInt32LE(b.readUInt32LE(tableIn(b) + 8) + 1, tableIn(b) + 8);
+    await agree(run, b, "complete", rest, "a table that nothing confirms");
+    // before Go 1.13 there is no build information, and inventory.go does not read the table: two functions, and the
+    // address where the second ends
+    const old = Buffer.concat([words(0xfffffffb), Buffer.from([0, 0, 1, 8]), words(2, 0)]);
+    const entries = words(0x1000, 0, 64, 0, 0x1010, 0, 96, 0, 0x1020, 0, 0, 0);
+    const data = Buffer.concat([Buffer.alloc(32), old, entries]);
+    const relro = (d: Buffer): ElfSection => ({ name: ".data.rel.ro", flags: 3, data: d, addr: 0x4000n });
+    await agree(run, strip(elf(EXEC, [TEXT, relro(data)], three)), "partial", [GO_PE, STRIPPED], "an older Go");
+    // a program that carries another in its data
+    const carrier = strip(elf(EXEC, [TEXT, { ...relro(extra("go-hello-x86_64-linux")), flags: 2 }], three));
+    assert.ok(tableIn(carrier) > 0);
+    await agree(run, carrier, "complete", [STRIPPED], "a Go program carried as data");
+  });
+});
+
 test("[-RX-1/coverage-overview] a Go program for Windows is partial, and names Go's function table, which no section is named after: its build information names a Go version", async () => {
-  const PE = `the Go function table also has function starts and was not read here: use inventory.go`;
+  const PE = GO_PE + LISTED;
   await withDir(async (run) => {
     const b = extra("go-hello-x86_64-windows.exe");
-    await agree(run, b, "partial", [PE], "a stripped program");
+    await agree(run, b, "partial", [PE, LEAVES, UNSIZED(1)], "a stripped program");
     const listed = (await run("inventory.go", b, { limit: 1 })).data.page.total;
     const { page } = (await run("inventory.procedures", b, { limit: 1 })).data;
     assert.ok(page.total > 1000 && page.total < listed, `${page.total} of ${listed}`);
     // a function that only Go's table names is not said to be absent
     const none = await run("read.symbol", b, { name: "internal/abi.NoEscape" });
-    assert.deepEqual([none.data.found, none.coverage, none.limitations], [false, "partial", [PE]]);
+    const nameless = `${page.total} procedures are listed without a name: the one asked for may be among them`;
+    const want = [false, "partial", [PE, LEAVES, UNSIZED(1), nameless]];
+    assert.deepEqual([none.data.found, none.coverage, none.limitations], want);
     // the symbol table that the other program has is not read either
     const COFF = /^the COFF symbol table \(\d+ entries\) is not read yet$/;
     for (const op of OPS) {
       const r = await run(op, extra("go-symtab-x86_64-windows.exe"));
-      assert.deepEqual([r.coverage, r.limitations.length, r.limitations[1]], ["partial", 2, PE], op);
+      assert.deepEqual([r.coverage, r.limitations.slice(1)], ["partial", [PE, LEAVES, UNSIZED(1)]], op);
       assert.match(r.limitations[0]!, COFF, op);
     }
     // its libraries, imports and exports are read whole
@@ -392,7 +439,6 @@ test("[-RX-1/coverage-overview] a Go program for Windows is partial, and names G
 });
 
 test("[+RX-1/coverage-overview] nothing is said of Go's function table for a PE file that is no Go program, also when it holds what Go's build information starts with", async () => {
-  const PDATA = "this file has no .pdata, so only functions with an export are listed, without sizes";
   const magic = Buffer.concat([Buffer.from("\xff Go buildinf:", "latin1"), Buffer.from([8, 2]), Buffer.alloc(16)]);
   const named = (version: string) => Buffer.concat([magic, Buffer.from([version.length]), Buffer.from(version)]);
   // in writable data, where a Go program has its own: .idata, the last section, is zeros from here on
@@ -403,18 +449,181 @@ test("[+RX-1/coverage-overview] nothing is said of Go's function table for a PE 
     return b;
   };
   await withDir(async (run) => {
-    await agree(run, Buffer.from(makePe64()), "complete", [PDATA], "no build information");
-    await agree(run, held("", magic, 0x600 - magic.length), "complete", [PDATA], "its first bytes only");
+    await agree(run, Buffer.from(makePe64()), "complete", [NO_PDATA], "no build information");
+    await agree(run, held("", magic, 0x600 - magic.length), "complete", [NO_PDATA], "its first bytes only");
     // after the end of the program it is another one's
     const after = Buffer.concat([Buffer.from(makePe64()), named("go1.27.5"), Buffer.alloc(64)]);
-    await agree(run, after, "complete", [PDATA], "a Go program that it carries");
-    await agree(run, held("unknown"), "complete", [PDATA], "no Go version");
+    await agree(run, after, "complete", [NO_PDATA], "a Go program that it carries");
+    await agree(run, held("unknown"), "complete", [NO_PDATA], "no Go version");
     // inventory.go reads the table of Go 1.16 and later
-    const old = "the Go function table also has function starts and was not read";
     for (const version of ["go1.13", "go1.15.15", "go1.9rc2"])
-      await agree(run, held(version), "partial", [old, PDATA], version);
+      await agree(run, held(version), "partial", [GO_PE, NO_PDATA], version);
     for (const version of ["go1.16", "go1.16beta1", "go1.27.5", "go1.100", "devel go1.15-0123456789 linux/amd64"])
-      await agree(run, held(version), "partial", [old + LISTED, PDATA], version);
+      await agree(run, held(version), "partial", [GO_PE + LISTED, NO_PDATA], version);
+  });
+});
+
+/** The committed Go program for Windows without its build information: the 14 bytes that mark it are zeros. */
+function unmarked(): Buffer {
+  const b = extra("go-hello-x86_64-windows.exe");
+  const mark = Buffer.from("\xff Go buildinf:", "latin1");
+  assert.equal(b.indexOf(mark), b.lastIndexOf(mark));
+  return b.fill(0, b.indexOf(mark), b.indexOf(mark) + mark.length);
+}
+/** Where Go's function table starts in it: the version, two zeros, 1 for x86, and the size of a pointer. */
+const tableIn = (b: Buffer) => b.indexOf(Buffer.from([0xf1, 0xff, 0xff, 0xff, 0, 0, 1, 8]));
+
+test("[-RX-1/coverage-overview] a Go program for Windows without build information is partial and names Go's function table, which its own module data points at", async () => {
+  await withDir(async (run) => {
+    const b = unmarked();
+    await agree(run, b, "partial", [GO_PE + LISTED, LEAVES, UNSIZED(1)], "no build information");
+    const none = await run("read.symbol", b, { name: "internal/abi.NoEscape" });
+    assert.deepEqual([none.data.found, none.coverage], [false, "partial"], "a function that only Go's table names");
+    // the count that the table's header gives, which is how many inventory.go lists
+    const { page } = (await run("inventory.go", b, { limit: 1 })).data;
+    assert.equal(page.total, Number(b.readBigUInt64LE(tableIn(b) + 8)));
+    // a record that names no version, as an obfuscator leaves it, tells as little
+    const named = extra("go-hello-x86_64-windows.exe");
+    const version = named.indexOf("go1.", named.indexOf("\xff Go buildinf:", 0, "latin1"), "latin1");
+    named.write("xx9.", version, "latin1");
+    await agree(run, named, "partial", [GO_PE + LISTED, LEAVES, UNSIZED(1)], "no Go version");
+  });
+});
+
+test("[+RX-1/coverage-overview] a Go function table in a Windows file that no module data points at, and one of a whole Go program that the file carries, say nothing of its own functions", async () => {
+  await withDir(async (run) => {
+    // the header counts one function more than the module data, so the two do not agree
+    const b = unmarked();
+    b.writeUInt32LE(b.readUInt32LE(tableIn(b) + 8) + 1, tableIn(b) + 8);
+    await agree(run, b, "complete", [LEAVES, UNSIZED(1)], "a table that nothing confirms");
+    // makePe64's second section, .idata, is its last: here it holds the program too
+    const own = Buffer.from(makePe64());
+    const carrier = Buffer.concat([own, unmarked()]);
+    const section = own.indexOf(".idata\0\0", 0, "latin1");
+    for (const field of [8, 16])
+      carrier.writeUInt32LE(carrier.length - own.readUInt32LE(section + 20), section + field);
+    assert.ok(tableIn(carrier) > own.length);
+    await agree(run, carrier, "complete", [NO_PDATA], "a program carried as data");
+  });
+});
+
+/** An ELF program with these functions in it: [address, size] of each. */
+const program = (sections: ElfSection[], functions: [number, number][], type = EXEC) =>
+  elf(
+    type,
+    sections,
+    functions.map(([value, size], i) => ({ name: `f${i}`, value, size, section: 1 })),
+  );
+const code = (size: number, addr = 0x1000n): ElfSection => ({
+  name: ".text",
+  flags: 6,
+  data: Buffer.alloc(size),
+  addr,
+});
+
+test("[-RX-1/coverage-overview] an ELF program whose listed functions cover less than half of its code says how much, and is still complete", async () => {
+  await withDir(async (run) => {
+    for (const [what, b, share] of [
+      ["one function", program([code(100)], [[0x1000, 25]]), "25.0"],
+      [
+        "ranges that repeat, overlap and lie in each other count once",
+        program(
+          [code(100)],
+          [
+            [0x1000, 20],
+            [0x1000, 20],
+            [0x1008, 4],
+            [0x100a, 20],
+          ],
+        ),
+        "30.0",
+      ],
+      [
+        "what lies outside the code does not count",
+        program(
+          [code(100), { name: ".rodata", data: Buffer.alloc(500), addr: 0x2000n }],
+          [
+            [0x105a, 90],
+            [0x2000, 500],
+          ],
+        ),
+        "10.0",
+      ],
+      ["over two sections of code", program([code(100), code(100, 0x1064n)], [[0x103c, 80]]), "40.0"],
+      ["between two sections of code", program([code(100), code(100, 0x2000n)], [[0x1050, 0xfb4]]), "12.0"],
+      ["just under half", program([code(1000)], [[0x1000, 499]]), "49.9"],
+      ["one byte of a thousand", program([code(1000)], [[0x1000, 1]]), "0.1"],
+      ["one byte of ten thousand", program([code(10_000)], [[0x1000, 1]]), "less than 0.1"],
+      ["no function", program([code(100)], []), "less than 0.1"],
+    ] as [string, Buffer, string][])
+      await agree(run, b, "complete", [COVER(share)], what);
+    // addresses that a JavaScript number does not hold, as in a kernel
+    const kernel = elf(
+      EXEC,
+      [code(100, 0xffffffff81000000n)],
+      [{ name: "f", value: 0xffffffff81000030n, size: 30, section: 1 }],
+    );
+    const high = await run("inventory.procedures", kernel);
+    assert.equal(high.limitations.at(-1), COVER("30.0"));
+    // without a symbol table for the linker, and with a function whose size is not known
+    const some = strip(
+      program(
+        [code(100)],
+        [
+          [0x1000, 20],
+          [0x1040, 0],
+        ],
+      ),
+    );
+    const r = await run("inventory.procedures", some);
+    assert.deepEqual([r.coverage, r.limitations.at(-1)], ["complete", COVER_SIZED("20.0")]);
+    // where that is so of all of them, as in a library that has only _init and _fini, the share says nothing of them
+    const none = await run("inventory.procedures", strip(program([code(100)], [[0x1000, 0]])));
+    assert.deepEqual(
+      [none.data.page.total, none.coverage, none.limitations.at(-1)],
+      [1, "complete", COVER_SIZED("less than 0.1")],
+    );
+    // without section headers, by its executable segment; a stack marked executable is no code
+    const segments = (...of: number[][]) => {
+      const b = program([code(100)], []);
+      b.fill(0, 40, 48);
+      b.fill(0, 60, 64);
+      b.writeBigUInt64LE(BigInt(b.length), 32);
+      b.writeUInt16LE(56, 54);
+      b.writeUInt16LE(of.length, 56);
+      const heads = of.map(([type, flags, size]) =>
+        words(type!, flags!, 0, 0, 0x1000, 0, 0x1000, 0, size!, 0, size!, 0, 1, 0),
+      );
+      return Buffer.concat([b, ...heads]);
+    };
+    const bare = await run("inventory.procedures", segments([1, 5, 200], [1, 6, 100]));
+    const NONE = "no section headers";
+    assert.deepEqual([bare.data.page.total, bare.limitations], [0, [NONE, COVER("less than 0.1")]]);
+    const stack = await run("inventory.procedures", segments([1, 6, 200], [0x6474e551, 7, 100]));
+    assert.deepEqual(stack.limitations, [NONE]);
+  });
+});
+
+test("[+RX-1/coverage-overview] nothing is said of how much of the code an ELF file's functions cover when it is half or more, when the file has no code, and of an object file", async () => {
+  await withDir(async (run) => {
+    for (const [what, b] of [
+      ["half", program([code(100)], [[0x1000, 50]])],
+      [
+        "all, by functions that overlap",
+        program(
+          [code(100)],
+          [
+            [0x1000, 60],
+            [0x1020, 200],
+          ],
+        ),
+      ],
+      ["no code", program([{ name: ".data", flags: 3, data: Buffer.alloc(100), addr: 0x1000n }], [])],
+      ["code of no size", program([code(0)], [])],
+    ] as [string, Buffer][])
+      await agree(run, b, "complete", [], what);
+    const NOTE = "this is an object file: an address is an offset in the symbol's section";
+    await agree(run, program([code(100, 0n)], [[0, 1]], REL), "complete", [NOTE], "an object file");
   });
 });
 
@@ -556,8 +765,7 @@ test("[+RX-1/coverage-overview] [+rea.tool/list_names] a delay-load table whose 
         ],
         what,
       );
-      const PDATA = "this file has no .pdata, so only functions with an export are listed, without sizes";
-      await agree(run, b, "complete", [PDATA], what);
+      await agree(run, b, "complete", [NO_PDATA], what);
       const native = await run("inventory.native", b);
       assert.deepEqual([native.coverage, native.limitations], ["complete", []], what);
       assert.deepEqual(native.data.slices[0].links, ["KERNEL32.dll", "one.dll"], what);

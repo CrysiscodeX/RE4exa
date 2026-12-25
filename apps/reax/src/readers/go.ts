@@ -138,13 +138,11 @@ interface InfoRecord {
   goVersion: string | null;
   /** Its module text, or null when the address of that is not in the file. */
   text: { at: number; length: number } | null;
-  /** False from Go 1.13 to 1.17, where it holds pointers to its two strings. */
-  inline: boolean;
 }
 
-/** The program's build information, null when it has none (not a Go program, or Go before 1.13): of the records in its
- * own place the first that names a Go version, else the first that is there. Any other that names a version is of a
- * program the file carries: `carried` has the first MAX_CARRIED of them in file order, and `more` says there are others.
+/** The program's build information, null when it has none (not a Go program, or Go before 1.13): the first record in its
+ * own place, also when it names no Go version, as Go's own reader has it. Any other that names a version is of a program
+ * the file carries: `carried` has the first MAX_CARRIED of them in file order, and `more` says there are others.
  * With `others` false only the program's own place is searched. `unread` gets a note when a text is cut. */
 export function goRecords(
   file: Uint8Array,
@@ -179,7 +177,7 @@ export function goRecords(
       // the first 14 bytes are not enough, as a program that looks for them holds them too: the
       // pointer size and Go's flags follow, then a version or at least a module text that is in the file
       const whole = (ptrSize === 4 || ptrSize === 8) && flags < 4 && (v.v > 0 || text.at + text.length <= b.length);
-      return goVersion || whole ? { at, goVersion, text, inline: true } : null;
+      return goVersion || whole ? { at, goVersion, text } : null;
     }
     // Go 1.13-1.17: pointers to two Go string headers (data pointer, length)
     if (!own || !s || (ptrSize !== 4 && ptrSize !== 8)) return null;
@@ -198,7 +196,7 @@ export function goRecords(
     const m = str(ptr(at + 16 + ptrSize));
     if (!v || m === undefined) return null;
     const goVersion = versionAt(v.at, v.length);
-    return goVersion || v.at + v.length <= b.length ? { at, goVersion, text: m, inline: false } : null;
+    return goVersion || v.at + v.length <= b.length ? { at, goVersion, text: m } : null;
   };
 
   const place = ownPlace(s, all);
@@ -210,12 +208,13 @@ export function goRecords(
     const part = buf.subarray(0, end + MAGIC.length - 1);
     for (let at = part.indexOf(MAGIC, start); at >= 0 && at + 32 <= b.length; at = part.indexOf(MAGIC, at + 1)) {
       while (i < place.length && place[i]!.end <= at) i++;
-      const mine = i < place.length && place[i]!.start <= at;
-      const r = infoAt(at, mine);
+      const mine: boolean = !own && i < place.length && place[i]!.start <= at;
+      // once the list is full, only a record that would be the program's own is decoded: a file can hold any number
+      const r: InfoRecord | null = mine || found.length <= MAX_CARRIED ? infoAt(at, mine) : null;
       if (!r) continue;
-      if (mine && !own?.goVersion && (r.goVersion || !own)) own = r;
-      else if (r.goVersion && r.inline && found.length <= MAX_CARRIED) found.push(r);
-      if (own?.goVersion && (!others || found.length > MAX_CARRIED)) break search;
+      if (mine) own = r;
+      else if (r.goVersion) found.push(r);
+      if (own && (!others || found.length > MAX_CARRIED)) break search;
     }
   }
 
@@ -611,6 +610,13 @@ function locate(b: Uint8Array, s: LayoutSlice): Located | null {
     : { d, table: m.table, tables, address: m.address, why: "", linked: true };
 }
 
+/** What `locate` gives, for a file in which only its relocations tell what the module data points at too. */
+function located(b: Uint8Array, s: LayoutSlice): Located | null {
+  const at = locate(b, s);
+  const copy = at?.linked && !at.address ? relocated(b, s) : null;
+  return (copy && locate(copy, s)) ?? at;
+}
+
 /** Every function in the pclntab (Go 1.16+), in table order. `unread` says what could not be read,
  * and when the addresses could not be found or confirmed. `version` is null when a section is named
  * after the table and holds none that can be read; the result is null when there is no such section
@@ -620,11 +626,7 @@ export function goFunctions(
   b: Uint8Array,
   s: LayoutSlice,
 ): { funcs: GoFunc[]; version: string | null; unread: string[]; at: number | null; confirmed: boolean } | null {
-  let at = locate(b, s);
-  if (at?.linked && !at.address) {
-    const copy = relocated(b, s);
-    if (copy) at = locate(copy, s) ?? at;
-  }
+  const at = located(b, s);
   if (!at) {
     const name = pclntabSection(s)?.name;
     if (name === undefined) return null;
@@ -695,4 +697,21 @@ export function goFunctions(
   if (noRecord) unread.push(`${noRecord} functions have no name: their records lie past the end of the file`);
   if (noName) unread.push(`${noName} functions have no name: their name offsets lie outside the pclntab's name table`);
   return { funcs, version: t.version, unread: [...unread, ...names.notes()], at: t.at, confirmed };
+}
+
+/** True when a file holds a function table of Go 1.16 or later that its own module data points at: what goFunctions calls
+ * `confirmed`, without reading a name. */
+export function ownTable(b: Uint8Array, s: LayoutSlice): boolean {
+  const { from, to } = searched(b, s);
+  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  // most files hold no table: that is found out first, in one pass that stops at the words a table starts with, in
+  // either byte order, and not at every word of a file filled with 0xff
+  const starts = (o: number) => {
+    const m = d.getUint32(o, true);
+    if (m < 0xf0ffffff) return false;
+    const known = m === 0xfffffff1 || m === 0xfffffff0 || m === 0xfffffffa;
+    return (known || m === 0xf1ffffff || m === 0xf0ffffff || m === 0xfaffffff) && pclntabAt(d, o) !== null;
+  };
+  for (let o = from; o + 8 <= to; o += 4) if (starts(o)) return (located(b, s)?.address ?? null) !== null;
+  return false;
 }

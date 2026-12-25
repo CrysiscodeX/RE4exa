@@ -266,6 +266,24 @@ test("[-RX-1/mac-system] a section at offset 0 is not in the file, also when its
   assert.deepEqual(sectionRanges(key, "macho", [64]), [[["__eh_frame", 1200, 24]]]);
 });
 
+test("[+RX-1/mac-system] an undefined symbol that nm lists twice is one import, as reax gives it", async () => {
+  const more = Buffer.alloc(64);
+  for (const o of [0, 16]) more.writeUInt32LE(1, o);
+  for (const o of [0, 16]) more.set([0x01, 0, 0, 0x01], o + 4); // external and undefined, from the first library
+  more.write("_from_lib\0", 33);
+  const at = TINY.length;
+  const load = grown("twice.dylib", more, [
+    [6, "symoff", 8, at],
+    [6, "nsyms", 12, 2],
+    [6, "stroff", 16, at + 32],
+    [6, "strsize", 20, 32],
+  ]);
+  const symbols = `${"0".repeat(16)} 01 00 0100 00000001 _from_lib\n`.repeat(2);
+  const c = await compareFile(factsOf({ ...TEXTS, load, symbols }, "twice.dylib"), temp);
+  assert.deepEqual(printed(c), []);
+  assert.ok(c.checks.some((x) => x.question === "imports"));
+});
+
 test("an indirect symbol, which reax gives as defined and without an address, is nm's", () => {
   // llvm-nm 18's line for one
   const line = "0000000000000002 0b 00 0000 00000028 _alias (indirect for 0000000000000002 _helper)\n";

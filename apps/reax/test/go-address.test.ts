@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { EXTRA } from "../scripts/extra-fixtures.ts";
 import { digestRows } from "../scripts/oracle.ts";
 import { runOperation } from "../src/ops/registry.ts";
-import { type GoFunc, goBuildInfo, goFunctions } from "../src/readers/go.ts";
+import { type GoFunc, goBuildInfo, goFunctions, goRecords, ownTable } from "../src/readers/go.ts";
 import { layout } from "../src/readers/layout.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
@@ -120,8 +120,11 @@ test("[+RX-1/go-addresses] the start of the code is found when its address is a 
   const r = await inventory(b);
   assert.deepStrictEqual(digestRows(r.funcs), KEYS[ELF].nm);
   assert.equal(r.coverage, "complete");
+  // the symbol reader, which asks whether such a file has a table of its own, needs them as well
+  assert.equal(ownTable(b, layout(b, "elf")[0]!), true);
   b.writeBigUInt64LE(1n, at + 8); // the first is no longer a relocation of that type
   assert.ok(nameless((await inventory(b)).funcs));
+  assert.equal(ownTable(b, layout(b, "elf")[0]!), false);
   // DT_RELASZ says more than the file holds: the relocations up to its end are applied
   for (const size of [BigInt(b.length), 1n << 63n]) {
     const long = leftToRelocations();
@@ -461,9 +464,13 @@ test("[-RX-1/go-addresses] build information that names no Go version is enough 
   const empty = await inventory(loaded);
   assert.deepEqual([empty.data.go, empty.coverage], [true, "partial"]);
   assert.equal(empty.notes, `${NO_VERSION}\n${NO_TABLE}`);
-  // it does not hide build information further on that names one
+  // build information further on that names one is another program's
   const both = Buffer.concat([blob([8, 2, ...ZEROS, 7], "unknown\0"), blob([8, 2, ...ZEROS, 8], "go1.27.5\0")]);
-  assert.equal(goBuildInfo(both, null)?.goVersion, "go1.27.5");
+  const { own: first, carried } = goRecords(both, null);
+  assert.deepEqual(
+    [first?.goVersion, carried],
+    [null, [{ offset: both.lastIndexOf(BLOB, undefined, "latin1"), goVersion: "go1.27.5", path: null }]],
+  );
   // Go 1.13 to 1.17: pointers to two strings, each a pointer and a length
   const strings = (version: string, to = DATA, length = version.length) => {
     const b = Buffer.alloc(128);

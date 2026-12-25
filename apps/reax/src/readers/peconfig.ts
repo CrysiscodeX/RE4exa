@@ -1,7 +1,9 @@
 // PE load configuration: the IMAGE_LOAD_CONFIG_DIRECTORY (security cookie, SafeSEH and Control
 // Flow Guard tables, guard flags, enclave and volatile-metadata pointers) and the header
 // mitigation bits (ASLR, DEP, high-entropy VA, integrity checking). Checked against
-// llvm-readobj --coff-load-config and --file-headers (bench/corpus/loadconfig.facts.json).
+// llvm-readobj --coff-load-config and --file-headers (bench/oracle/pesec.json and
+// bench/corpus/pesec.facts.json). The flags and fields LLVM 18 does not print follow Microsoft's
+// declaration of the structure and of the IMAGE_GUARD_ values.
 import { CoreError } from "@re4exa/core/errors";
 import "../errors.ts";
 import type { LayoutSlice } from "./layout.ts";
@@ -17,8 +19,9 @@ export interface LoadConfig {
   fields: Record<string, string>;
   seHandlerCount: number;
   guardCFFunctionCount: number;
+  /** Every set bit of 0 to 27, by its name or, where it has none, as its number; then the stride. */
   guardFlags: string[];
-  /** The guard flags as the file stores them, unknown bits included. */
+  /** The guard flags as the file stores them. */
   guardFlagsRaw: number;
   /** Bits 28-31 of the guard flags: the stride of the CF function table's extra bytes. */
   guardCFFunctionStride: number;
@@ -67,9 +70,17 @@ const GUARD_FLAGS: [number, string][] = [
   [0x4000, "CF_EXPORT_SUPPRESSION_INFO_PRESENT"],
   [0x8000, "CF_ENABLE_EXPORT_SUPPRESSION"],
   [0x10000, "CF_LONGJUMP_TABLE_PRESENT"],
+  [0x20000, "RF_INSTRUMENTED"],
+  [0x40000, "RF_ENABLE"],
+  [0x80000, "RF_STRICT"],
+  [0x100000, "RETPOLINE_PRESENT"],
+  [0x400000, "EH_CONTINUATION_TABLE_PRESENT"],
+  [0x800000, "XFG_ENABLED"],
+  [0x1000000, "CASTGUARD_PRESENT"],
+  [0x2000000, "MEMCPY_PRESENT"],
 ];
 
-/** Field name and offset in the 32-bit and 64-bit layouts; `w` is the width (4 or 8), "p" a pointer. */
+/** Field name, its offset in the 32-bit and in the 64-bit layout, its width in bytes; "p" is a pointer. */
 type F = [name: string, off32: number, off64: number, width: "p" | 4 | 2];
 const FIELDS: F[] = [
   ["CriticalSectionDefaultTimeout", 0x14, 0x14, 4],
@@ -90,6 +101,9 @@ const FIELDS: F[] = [
   ["GuardCFCheckDispatch", 0x4c, 0x78, "p"],
   ["GuardCFFunctionTable", 0x50, 0x80, "p"],
   ["GuardCFFunctionCount", 0x54, 0x88, "p"],
+  ["CodeIntegrityFlags", 0x5c, 0x94, 2],
+  ["CodeIntegrityCatalog", 0x5e, 0x96, 2],
+  ["CodeIntegrityCatalogOffset", 0x60, 0x98, 4],
   ["GuardAddressTakenIatEntryTable", 0x68, 0xa0, "p"],
   ["GuardAddressTakenIatEntryCount", 0x6c, 0xa8, "p"],
   ["GuardLongJumpTargetTable", 0x70, 0xb0, "p"],
@@ -106,7 +120,14 @@ const FIELDS: F[] = [
   ["VolatileMetadataPointer", 0xa0, 0x100, "p"],
   ["GuardEHContinuationTable", 0xa4, 0x108, "p"],
   ["GuardEHContinuationCount", 0xa8, 0x110, "p"],
+  ["GuardXFGCheckFunctionPointer", 0xac, 0x118, "p"],
+  ["GuardXFGDispatchFunctionPointer", 0xb0, 0x120, "p"],
+  ["GuardXFGTableDispatchFunctionPointer", 0xb4, 0x128, "p"],
+  ["CastGuardOsDeterminedFailureMode", 0xb8, 0x130, "p"],
+  ["GuardMemcpyFunctionPointer", 0xbc, 0x138, "p"],
 ];
+/** Where the last of these fields ends. */
+const FIELDS_END = { pe32: 0xc0, pe32plus: 0x140 };
 
 /** Header mitigation names that are set, as LLVM prints them without the IMAGE_DLLCHARACTERISTICS prefix. */
 export function dllCharacteristics(bits: number): string[] {
@@ -114,7 +135,9 @@ export function dllCharacteristics(bits: number): string[] {
 }
 
 export function guardFlagNames(flags: number): string[] {
-  const names = GUARD_FLAGS.filter(([m]) => flags & m).map(([, n]) => n);
+  const names: string[] = [];
+  for (let bit = 1; bit < 0x10000000; bit *= 2)
+    if (flags & bit) names.push(GUARD_FLAGS.find(([m]) => m === bit)?.[1] ?? `0x${bit.toString(16)}`);
   // bits 28-31 are a count of extra bytes after each 4-byte RVA in the CF function table
   const stride = (flags >>> 28) & 0xf;
   if (stride) names.push(`CF_FUNCTION_TABLE_SIZE_${stride + 4}BYTES`);
@@ -169,10 +192,14 @@ export function peSecurity(b: Uint8Array, s: LayoutSlice): PeSecurity {
     notes.push("the load configuration directory maps to no bytes in the file");
     return out;
   }
-  if (o + d.getUint32(o, true) > b.length)
-    notes.push("the load configuration runs past the end of the file; its fields there could not be read");
   // the structure's own Size is what the linker wrote; the directory's size is the same in practice
-  const size = Math.min(d.getUint32(o, true), b.length - o);
+  const own = d.getUint32(o, true);
+  if (o + own > b.length)
+    notes.push("the load configuration runs past the end of the file; its fields there could not be read");
+  const end = plus ? FIELDS_END.pe32plus : FIELDS_END.pe32;
+  if (own > end)
+    notes.push(`the load configuration is ${own} bytes; the last ${own - end} are newer than the fields read here`);
+  const size = Math.min(own, b.length - o);
   const pw = plus ? 8 : 4;
   const read = (rel: number, w: number): bigint | null => {
     if (rel + w > size) return null;

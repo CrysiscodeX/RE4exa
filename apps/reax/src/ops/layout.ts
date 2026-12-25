@@ -76,6 +76,26 @@ export function pickSlice<T extends { arch: string }>(slices: readonly T[], arch
   return s;
 }
 
+/** How many of the slices that were not looked at are named. */
+const OTHERS_CAP = 8;
+
+/** What an answer about one slice of a file did not read when no `arch` was given: the file's other slices. */
+export function otherSlices<T extends { arch: string }>(slices: readonly T[], s: T, arch: unknown): string[] {
+  if (arch !== undefined || slices.length < 2) return [];
+  const others = slices.filter((x) => x !== s).map((x) => x.arch);
+  const more = others.length - OTHERS_CAP;
+  const named = `${others.slice(0, OTHERS_CAP).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+  return [`only the ${s.arch} slice was looked at; the file also has ${named}: name one with arch`];
+}
+
+/** Which of a file's several slices loads a file offset. They lie apart, so only the last that starts at or before the
+ * offset can. */
+function sliceAt(slices: readonly LayoutSlice[], offset: number): LayoutSlice | undefined {
+  if (slices.length < 2) return undefined;
+  const start = Math.max(...slices.map((x) => x.base).filter((base) => base <= offset));
+  return slices.find((x) => x.base === start && offsetToAddress(x, offset).addr !== null);
+}
+
 /** How many of the sections that have one address of an object file are named. */
 const PLACE_CAP = 20;
 
@@ -185,7 +205,11 @@ export const readAddress: Operation = {
       path: PATH,
       address: { type: "string", maxLength: 24, description: 'A virtual address, hex ("0x1000") or decimal' },
       offset: { type: "integer", minimum: 0, description: "A file offset" },
-      arch: ARCH,
+      arch: {
+        ...ARCH,
+        description:
+          "Which slice of a universal binary, by its arch (arm64 is aarch64); if omitted, the offset's or the first",
+      },
     },
     required: ["path"],
     additionalProperties: false,
@@ -209,7 +233,10 @@ export const readAddress: Operation = {
     const l = layoutOf(ctx, args.path);
     if (l.format === "wasm")
       throw new CoreError("bad_request", { field: "path", why: "WebAssembly has no load addresses; use file offsets" });
-    const s = pickSlice(l.slices, args.arch);
+    const from = args.arch === undefined ? (args.offset as number | undefined) : undefined;
+    const own = from === undefined ? undefined : sliceAt(l.slices, from);
+    const s = own ?? pickSlice(l.slices, args.arch);
+    const unread = capNotes([...(own ? [] : otherSlices(l.slices, s, args.arch)), ...s.notes]);
     if (args.address !== undefined) {
       const a = String(args.address).trim();
       if (!/^(0x[0-9a-fA-F]+|\d+)$/.test(a))
@@ -234,8 +261,8 @@ export const readAddress: Operation = {
           why,
         },
         text: `${l.rel} ${s.arch}: 0x${addr.toString(16)} -> ${m.offset !== null ? `file offset ${m.offset} (0x${m.offset.toString(16)})` : why}${m.section ? `, in ${m.section.name}` : ""}`,
-        coverage: s.notes.length ? "partial" : "complete",
-        limitations: s.notes,
+        coverage: unread.length ? "partial" : "complete",
+        limitations: unread,
       };
     }
     const offset = args.offset as number;
@@ -253,8 +280,8 @@ export const readAddress: Operation = {
         why,
       },
       text: `${l.rel} ${s.arch}: file offset ${offset} -> ${m.addr ?? why}${m.section ? `, in ${m.section.name}` : ""}`,
-      coverage: s.notes.length ? "partial" : "complete",
-      limitations: s.notes,
+      coverage: unread.length ? "partial" : "complete",
+      limitations: unread,
     };
   },
 };

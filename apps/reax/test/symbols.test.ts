@@ -256,7 +256,6 @@ test("[+rea.tool/list_names] a table, memory, global or tag that a WebAssembly m
         ["t0", false, "tables0", null],
         ["t1", false, "tables1", null],
         ["t2", true, null, "TABLE"],
-        ["memory0", false, "memorys0", null],
         ["m1", true, null, "MEMORY"],
         ["g0", false, "globals0", null],
         ["g1", true, null, "GLOBAL"],
@@ -271,17 +270,14 @@ test("[+rea.tool/list_names] a table, memory, global or tag that a WebAssembly m
     const lines = text.split("\n");
     assert.ok(lines.includes("  undefined  other global  t1  [tables1]"), text);
     assert.ok(lines.includes("  no address  other global  t2  (TABLE)"), text);
-    // the import keeps its own row, also where the export has the same name
+    // the import has the only row where the export has the same name
     const both = (await run("read.symbol", { name: "memory0" })).data.symbols;
     assert.deepEqual(
       both.map((x: Sym) => [x.source, x.defined, x.library]),
-      [
-        ["import", false, "memorys0"],
-        ["export", false, "memorys0"],
-      ],
+      [["import", false, "memorys0"]],
     );
     const { symbols } = (await run("inventory.overview")).data.slices[0];
-    assert.deepEqual(symbols, { defined: 7, undefined: imports.length + 5 });
+    assert.deepEqual(symbols, { defined: 7, undefined: imports.length + 4 });
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }
@@ -315,6 +311,75 @@ test("[-rea.tool/list_names] filters narrow the list exactly; a non-binary, a ba
   }
 });
 
+test("[-rea.tool/list_names] a filter by kind says how many undefined symbols the file gives no kind, and not that there are none", async () => {
+  const ask = async (path: string, args: Any) => {
+    const r = await runOperation(
+      "inventory.symbols",
+      { path: `bin/${path}`, ...args },
+      { workspace: join(REAX, "fixtures") },
+    );
+    return { n: (r.data as Any).page.total, notes: r.limitations.filter((x) => /undefined symbols/.test(x)) };
+  };
+  const said = (n: number) => [
+    `${n} undefined symbols are not in this list, for the file does not say what kind they are: kind=other lists them`,
+  ];
+  // a Mach-O file says of none what it is
+  const macho = "hello-aarch64-macos-s";
+  const names = KEY[macho].slices[0].nm.filter((x: Any) => x.cls === "U").map((x: Any) => x.name);
+  assert.ok(names.length > 1);
+  for (const kind of ["function", "object", "tls"])
+    assert.deepEqual(await ask(macho, { kind, defined: "undefined" }), { n: 0, notes: said(names.length) }, kind);
+  assert.deepEqual((await ask(macho, { kind: "function", search: names[0] })).notes, said(1));
+  assert.deepEqual((await ask(macho, { kind: "function", defined: "defined" })).notes, []);
+  for (const kind of ["any", "other"])
+    assert.deepEqual(await ask(macho, { kind, defined: "undefined" }), { n: names.length, notes: [] }, kind);
+  // an ELF program says it of what it takes from a library, an ELF object file does not; of a wasm import it is known
+  const elf = "hello-x86_64-linux-gnu.2.28-s";
+  const taken = KEY[elf].slices[0].dynsym.filter((x: Any) => x.section === "*UND*" && x.type === "FUNC").length;
+  assert.deepEqual(await ask(elf, { kind: "function", defined: "undefined" }), { n: taken, notes: [] });
+  const object = "facts-x86_64-linux-gnu.o";
+  const facts = JSON.parse(readFileSync(join(REAX, "bench", "oracle", "machofacts.json"), "utf8")).elf[object];
+  const untyped = facts.filter((x: Any) => x.name && x.section === "UND" && x.type === "NOTYPE").length;
+  assert.ok(untyped > 0);
+  assert.deepEqual(await ask(`../extra/${object}`, { kind: "function", defined: "undefined" }), {
+    n: 0,
+    notes: said(untyped),
+  });
+  const dir = mkdtempSync(join(tmpdir(), "reax-sym-"));
+  try {
+    // a module with one import, a memory: it is in the list of the other kinds, and its kind is no unknown one
+    writeFileSync(join(dir, "m.wasm"), Buffer.from("0061736d01000000020a01016d036d656d020001", "hex"));
+    const wasm = async (kind: string) => {
+      const r = await runOperation("inventory.symbols", { path: "m.wasm", kind }, { workspace: dir });
+      return [(r.data as Any).page.total, r.coverage, r.limitations.filter((x) => /undefined symbols/.test(x))];
+    };
+    assert.deepEqual(await wasm("other"), [1, "complete", []]);
+    assert.deepEqual(await wasm("function"), [0, "complete", []]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("[-rea.tool/procedure_address] a name that is not found: the one with an underscore is named when a Mach-O file has it, and procedures without a name are counted", async () => {
+  const notes = async (path: string, name: string) => {
+    const r = await runOperation("read.symbol", { path, name }, ctx);
+    const list = await runOperation("inventory.symbols", { path }, ctx);
+    assert.equal(r.coverage, list.coverage, "what is said of a name makes no answer partial");
+    return [(r.data as Any).found, r.limitations.filter((x) => /start with _$|without a name/.test(x))];
+  };
+  const underscore = "the file has a symbol _main: in a Mach-O file the names of C functions start with _";
+  assert.deepEqual(await notes("hello-aarch64-macos-g", "main"), [false, [underscore]]);
+  assert.deepEqual(await notes("hello-aarch64-macos-g", "_main"), [true, []]);
+  assert.deepEqual(await notes("hello-aarch64-macos-g", "nain"), [false, []]);
+  // no other format has the rule
+  assert.deepEqual(await notes("shapes-x86_64-linux-gnu.2.28-g", "DYNAMIC"), [false, []]); // it has _DYNAMIC
+  const stripped = "shapes-x86_64-linux-gnu.2.28-s";
+  const count = KEY[stripped].slices[0].fdes.length;
+  const nameless = `${count} procedures are listed without a name: the one asked for may be among them`;
+  assert.deepEqual(await notes(stripped, "main"), [false, [nameless]]);
+  assert.deepEqual(await notes(stripped, "__libc_start_main"), [true, []]);
+});
+
 test("[+rea.tool/list_procedures] procedures come from every table LLVM reads: .eh_frame FDEs (stripped ELF included), FUNC symbols, .pdata, nlist, wasm bodies", async () => {
   let compared = 0;
   for (const [file, key] of Object.entries(KEY)) {
@@ -341,6 +406,19 @@ test("[+rea.tool/list_procedures] procedures come from every table LLVM reads: .
         for (const p of procs) assert.ok(known.has(p.addr), `${file}: ${p.addr} has no source in LLVM's reading`);
       } else if (fmt === "pe") {
         for (const r of k.pdata) has(r.addr, r.size, "pdata");
+        // each procedure has the names of the tables that give its start in LLVM's reading, and at least one
+        const from: Record<string, string[]> = {
+          export: k.exports.map((e: Any) => `0x${(BigInt(k.imageBase) + BigInt(e.rva)).toString(16)}`),
+          pdata: k.pdata.map((r: Any) => r.addr),
+          entry: [k.entry],
+          tls: k.tls,
+        };
+        for (const a of [k.entry, ...k.tls]) has(a, null, "entry point or TLS callback");
+        for (const p of procs) {
+          const tables = Object.keys(from).filter((t) => from[t]!.includes(p.addr));
+          assert.ok(tables.length, `${file}: ${p.addr} has no source in LLVM's reading`);
+          assert.deepEqual([...p.sources].sort(), tables.sort(), `${file} ${p.addr}`);
+        }
       } else if (fmt === "macho" || fmt === "macho-fat") {
         const text = LAYOUT[file].slices[i].sections.find((s: Any) => s.name === "__text");
         const inText = (a: string) =>

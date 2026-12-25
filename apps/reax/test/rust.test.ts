@@ -166,11 +166,70 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a 
     // not "not Rust": a Rust program built without panic messages can hold no mark at all
     assert.match(r.text.split("\n")[0]!, /: no mark of Rust; absent: .*can leave none\)$/, f);
   }
-  // a file that is not a native binary has no sections, so nothing to find
+});
+
+test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a file that is no native binary is refused, in the words of the other operations on native binaries, and not said to hold no mark: a static library or an archive can hold Rust code that was not searched", async () => {
+  const mark = `/rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/panicking.rs`;
   await temp(async (dir) => {
-    writeFileSync(join(dir, "t.txt"), "/rustc/ is not here\n");
-    const d = (await all("t.txt", dir)).data as Any;
-    assert.equal(d.rust, false);
+    for (const [head, format] of [
+      ["!<arch>\n\0", "unknown"],
+      ["PK\x03\x04", "zip"],
+      ["a text\n", "text"],
+      ["", "empty"],
+    ] as const) {
+      const b = Buffer.from(head && `${head}${mark}`, "latin1");
+      writeFileSync(join(dir, "x"), b);
+      const refused = async (op: string) => {
+        let e: Any;
+        await runOperation(op, { path: "x" }, { workspace: dir }).catch((x) => {
+          e = x;
+        });
+        return [e?.code, e?.detail];
+      };
+      const why = `a native binary (ELF, PE, Mach-O or WebAssembly); this file is ${format}`;
+      assert.deepEqual(await refused("inventory.rust"), ["bad_request", { field: "path", why }]);
+      assert.deepEqual(await refused("inventory.rust"), await refused("inventory.procedures"));
+      assert.throws(() => rustInventory(b, format), { code: "bad_request" });
+    }
+  });
+});
+
+test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] the scope of a slice that lists no sections and says why is that they were not read; one that lists them, none of them read-only data, has no such data", async () => {
+  const code: ElfSection = { name: ".text", flags: 6, addr: 0x1000n, data: Buffer.alloc(16, 0x90) };
+  const file = elf(EXEC, [code]);
+  const bare = Buffer.from(file);
+  bare.writeBigUInt64LE(0n, 40); // where the section headers are
+  bare.writeUInt16LE(0, 60); // and how many
+  const program = readFileSync(join(EXTRA, FIXTURE));
+  // a universal file of the program, and of a slice that starts past the end
+  const head = Buffer.alloc(0x4000);
+  const slices = [0x100000c, 0, 0x4000, program.length, 14, 0x1000007, 3, 0x4000 + program.length, 64, 0];
+  [0xcafebabe, 2, ...slices].forEach((v, i) => {
+    head.writeUInt32BE(v, i * 4);
+  });
+  await temp(async (dir) => {
+    const ask = async (b: Buffer) => {
+      writeFileSync(join(dir, "x"), b);
+      const r = await all("x", dir);
+      const { rust, slices } = r.data as Any;
+      const { scope } = slices.at(-1);
+      return [rust, r.coverage, r.limitations, scope.complete, r.text.split("\n").at(-1)!.split("; ").at(-1)];
+    };
+    assert.deepEqual(await ask(file), [
+      false,
+      "complete",
+      [],
+      true,
+      "  scope: x86_64 no section that Rust writes its read-only data to (0 bytes)",
+    ]);
+    assert.deepEqual(await ask(bare), [
+      ...[null, "partial", ["no section headers"], false],
+      "  scope: x86_64 sections not read (0 bytes)",
+    ]);
+    assert.deepEqual(await ask(Buffer.concat([head, program])), [
+      ...[true, "partial", ["x86_64: the slice runs past the end of the file"], false],
+      "x86_64 sections not read (0 bytes)",
+    ]);
   });
 });
 
@@ -440,7 +499,7 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] a WebAssembly componen
     }
     const empty = await ask(wasmModule());
     assert.deepEqual([empty.d.rust, empty.r.coverage, empty.r.limitations], [false, "complete", []]);
-    assert.equal(empty.scope, "  scope: wasm32 no read-only data (0 bytes)");
+    assert.equal(empty.scope, "  scope: wasm32 no section that Rust writes its read-only data to (0 bytes)");
     // the module of the component, on its own
     assert.equal((await ask(Buffer.from(inside))).d.rust, true);
   });

@@ -13,6 +13,7 @@ import { makeElf64, makePe64, makeWasm } from "@re4exa/core/testing/gen";
 import { runOn } from "@re4exa/core/testing/harness";
 import { EXTRA, FACTS_MACHO } from "../scripts/extra-fixtures.ts";
 import { runOperation } from "../src/ops/registry.ts";
+import { layout } from "../src/readers/layout.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -427,7 +428,7 @@ test("[-RX-1/native-records] core's probes say how many names they leave out, an
   }
 });
 
-test("[+RX-1/coverage-overview] a file with more names than core lists is complete in overview, which gives how many there are", async () => {
+test("[+RX-1/coverage-overview] a file with more names than core lists is complete in overview, which gives how many there are; it says when names of a Mach-O file are only in its exports trie", async () => {
   await withDir(async (run) => {
     for (const [name, b, defined, undef, links] of [
       ["elf", past.elf(), PAST, PAST, ["libc.so.6"]],
@@ -439,7 +440,14 @@ test("[+RX-1/coverage-overview] a file with more names than core lists is comple
     ] as const) {
       const r = await run("inventory.overview", b);
       const { symbols, links: got } = r.data.slices[0];
-      assert.equal(r.coverage, "complete", `${name}: ${r.limitations.join("\n")}`);
+      const only =
+        "101000 exported names are only in the exports trie and are not listed here: inventory.native lists exported names, up to 5000 with limit";
+      const said = name === "macho" ? r.limitations : r.limitations.filter((l) => l.includes("exports trie"));
+      assert.deepEqual(
+        [r.coverage, said],
+        name === "macho" ? ["partial", [only]] : ["complete", []],
+        `${name}: ${r.limitations.join("\n")}`,
+      );
       assert.doesNotMatch(r.limitations.join("\n"), /of which|not every/, name);
       assert.deepEqual([defined === null || symbols.defined, symbols.undefined, got], [defined ?? true, undef, links]);
     }
@@ -706,6 +714,52 @@ test("[-RX-1/native-records] WebAssembly: only the list that was cut is not comp
       says: [/^\d+ custom sections; the markers name the f/m],
     });
     assert.equal(w.markers.length, 256);
+  });
+});
+
+test("[-RX-1/native-records] WebAssembly: a module that ends before its code section is not a complete one without exports", async () => {
+  const module = Buffer.from(makeWasm({ exports: ["run"] }));
+  const says = "the function section lists 1 functions, but there is no code section: the file is cut or damaged";
+  await withDir(async (run) => {
+    const whole = await run("inventory.native", module);
+    assert.deepEqual([whole.coverage, whole.limitations], ["complete", []]);
+    // cut where its memory section starts, after the function section: type, import and function are left
+    const cut = await run("inventory.native", module.subarray(0, module.indexOf(Buffer.from([5, 3, 1, 0, 1]))));
+    assert.deepEqual([cut.data.slices[0].exports.count, cut.coverage, cut.limitations], [0, "partial", [says]]);
+  });
+});
+
+test("[-RX-1/native-records] WebAssembly: the section list's own limits are not said of inventory.native, which gives a long name whole and reads what comes after 65,536 sections", async () => {
+  const custom = (name: Buffer) =>
+    Buffer.concat([Buffer.from([0, ...leb3(name.length + 3), ...leb3(name.length)]), name]);
+  const long = custom(Buffer.alloc(5000, "x"));
+  const module = Buffer.from(makeWasm({ exports: ["run"] }));
+  await withDir(async (run) => {
+    const notes = (b: Buffer) => layout(b, "wasm")[0]!.notes.join("\n");
+    const named = Buffer.concat([module, long]);
+    assert.match(notes(named), /^1 names are cut: /m);
+    const whole = await run("inventory.native", named);
+    assert.equal(whole.data.slices[0].markers.at(-1), `custom:${"x".repeat(5000)}`);
+    assert.deepEqual([whole.coverage, whole.limitations], ["complete", []]);
+    // the module's own sections come after 65,537 others
+    const many = Buffer.concat([
+      module.subarray(0, 8),
+      Buffer.alloc(65_537 * 4, Buffer.from([0, 2, 1, 0x61])),
+      module.subarray(8),
+    ]);
+    assert.match(notes(many), /^more than 65536 sections; /m);
+    const late = await run("inventory.native", many);
+    const markers = late.limitations.map((l) => l.replace(/^\d+/, "n"));
+    assert.deepEqual(markers, [
+      "not checked whether a section is missing: more than 65536 sections",
+      "n custom sections; the markers name the first 256",
+    ]);
+    assert.ok(late.data.slices[0].exports.names.includes("run"));
+    // what is wrong with the file is still said beside it
+    const cut = module.subarray(0, module.indexOf(Buffer.from([5, 3, 1, 0, 1])));
+    const short = await run("inventory.native", Buffer.concat([cut, long]));
+    const says = "the function section lists 1 functions, but there is no code section: the file is cut or damaged";
+    assert.deepEqual([short.coverage, short.limitations], ["partial", [says]]);
   });
 });
 

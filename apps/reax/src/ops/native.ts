@@ -179,7 +179,11 @@ export function inventoryBytes(
           markers: w.customSections.map((c) => `custom:${c}`),
         },
       ],
-      limitations,
+      // the layout reader's own limits are not those of the lists here; but where it stopped at one, it could not see
+      // whether the module lacks a section
+      limitations: layout(b, "wasm")[0]!
+        .notes.filter((n) => !/^\d+ names are cut:/.test(n))
+        .map((n) => n.replace(/^(more than \d+ sections);.*/s, "not checked whether a section is missing: $1")),
       ...(custom ? { cuts: [`${custom} custom sections; the markers name the first ${w.customSections.length}`] } : {}),
     };
   }

@@ -184,6 +184,12 @@ export const readStrings: Operation = {
         limitations.push(
           `${longUnsearched} strings are longer than ${STRING_HOLD} characters; search read the first ${STRING_HOLD} of each`,
         );
+      const shown = (s: StringHit) => (fold ? s.text.slice(0, maxText).toLowerCase() : s.text.slice(0, maxText));
+      const hidden = needle === null ? 0 : p.items.filter((s) => !shown(s).includes(needle)).length;
+      if (hidden)
+        limitations.push(
+          `in ${hidden} of the rows asked for the text is cut before the end of what was searched for: a larger max_text shows it`,
+        );
       if (unmatchable(search))
         limitations.push("search matches printable ASCII only; strings hold no other characters");
       const lines = items.map((s) => `${s.offset}\t${s.encoding === "ascii" ? "a" : "u"}\t${s.text}`);

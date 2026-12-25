@@ -1,9 +1,9 @@
 // Rust binaries: the dependency list cargo-auditable embeds (a zlib-compressed JSON document in a
 // section named .dep-v0: ELF and PE sections, the Mach-O section __DATA,.dep-v0 in each slice, a
-// wasm custom section) and the marks the Rust toolchain leaves in any Rust binary, such as the
+// wasm custom section) and the marks the Rust toolchain leaves in most Rust binaries, such as the
 // rustc commit in the /rustc/<commit>/ paths of the standard library's panic locations, so a
-// binary built without cargo-auditable is still known to be Rust. Checked against the RustSec
-// project's rust-audit-info (scripts/oracle-rust.ts, bench/oracle/rust.json).
+// binary built without cargo-auditable is still known to be Rust when it holds one. Checked against
+// the RustSec project's rust-audit-info (scripts/oracle-rust.ts, bench/oracle/rust.json).
 //
 // Every step is bounded, and a damaged section gives what could be read plus a note, never an
 // exception: the inflate stops at RUST_INFLATE_CAP, the package and edge lists at their caps, and
@@ -75,7 +75,7 @@ export interface RustMarkers {
   /** Each kind of Rust evidence found. */
   markers: string[];
   /** The sections the scan read and how many bytes; complete is false when it was `cut`, when there are
-   * sections in `absent`, and when the sections of a wasm file were not read. */
+   * sections in `absent`, and when the layout lists no sections and has a note. */
   scope: { sections: string[]; bytes: number; complete: boolean };
   /** True when the cap or the end of the file cut the scan. */
   cut: boolean;
@@ -406,7 +406,7 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
   const cut = !scope.complete;
   if (scope.bytes && markers.length) absent.length = 0;
   if (absent.length) scope.complete = false;
-  // wasmLayout lists none and says why: a component, for one
-  if (format === "wasm" && !s.sections.length && s.notes.length) scope.complete = false;
+  // a layout that lists none and says why: a WebAssembly component, for one
+  if (!s.sections.length && s.notes.length) scope.complete = false;
   return { rustc, rustcVersion, markers, scope, cut, absent };
 }

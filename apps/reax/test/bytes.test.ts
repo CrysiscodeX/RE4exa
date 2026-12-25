@@ -184,6 +184,25 @@ test("[-rea.tool/search_strings] a search that matches nothing is complete and e
   assert.match(odd.limitations.join(" "), /printable ASCII only/);
 });
 
+test("[+rea.tool/search_strings] a search says of how many rows the text is cut before what was searched for", async () => {
+  await withDir(async (dir) => {
+    const at = (n: number) => `${"x".repeat(n)}Needle${"y".repeat(20)}\0`; // the text searched for is after n characters
+    writeFileSync(join(dir, "f"), at(0) + at(94) + at(95) + at(2000));
+    const ask = async (args: Record<string, unknown>) => {
+      const r = await runOperation("read.strings", { path: "f", encoding: "ascii", ...args }, { workspace: dir });
+      const { items, page } = r.data as { items: StringHit[]; page: { total: number } };
+      return [page.total, items.filter((x) => x.text.includes("Needle")).length, r.coverage, r.limitations];
+    };
+    const said = (n: number) =>
+      `in ${n} of the rows asked for the text is cut before the end of what was searched for: a larger max_text shows it`;
+    assert.deepEqual(await ask({ search: "Needle", max_text: 100 }), [4, 2, "complete", [said(2)]]);
+    assert.deepEqual(await ask({ search: "nEEDLE", ignore_case: true }), [4, 3, "complete", [said(1)]]);
+    assert.deepEqual(await ask({ search: "Needle", limit: 3 }), [4, 3, "complete", []]);
+    assert.deepEqual(await ask({ search: "Needle", max_text: 3000 }), [4, 4, "complete", []]);
+    assert.deepEqual(await ask({ max_text: 100 }), [4, 2, "complete", []]);
+  })();
+});
+
 test("[+rea.tool/search_bytes] every match offset, overlapping ones included, equals Python's re on every fixture", async () => {
   let compared = 0;
   for (const f of FILES)

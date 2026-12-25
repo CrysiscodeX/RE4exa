@@ -1,5 +1,5 @@
 // The notes and Go answer keys (part of scripts/oracle.ts):
-// - ELF notes from llvm-readobj 18 --notes;
+// - ELF notes from llvm-readobj 18 --notes, and GNU build attribute notes from GNU readelf -nW;
 // - Go build information and functions from Go's own debug/buildinfo and debug/gosym
 //   (scripts/oracle-go, run with the installed Go toolchain), and the address of every function from
 //   the symbol table, by `go tool nm`, which does not read the pclntab.
@@ -48,6 +48,49 @@ export function notesKey(path: string): NoteKey[] {
     else if (k === "Data size") cur.dataSize = Number(v);
     else if (k === "Type") cur.type = v.replace(/ \(.*\)$/, "");
     else cur.fields[k] = v;
+  }
+  return notes;
+}
+
+export interface BuildAttributeKey {
+  section: string;
+  owner: "GA";
+  type: string;
+  dataSize: number;
+  attribute: { name: string; value: string | boolean };
+}
+
+/** The GNU build attribute notes of a file, one from each line GNU readelf -nW prints between the headings
+ * of its sections: "  GA*<stack prot>strong   0x00000010\tOPEN\t…", "  GA*GOW:0xc52a   0x00000000\tfunc\t…".
+ * Three things readelf words its own way get their full names here: "stack prot", and OPEN and func, the two
+ * types. Any other line, and any complaint of readelf's, is an error. */
+export function buildAttributesKey(path: string): BuildAttributeKey[] {
+  const r = spawnSync("readelf", ["-nW", path], {
+    encoding: "latin1",
+    maxBuffer: 1 << 26,
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (r.error || r.status !== 0 || r.stderr) throw new Error(`readelf -nW ${path}: ${r.error?.message ?? r.stderr}`);
+  const types: Record<string, string> = { OPEN: "NT_GNU_BUILD_ATTRIBUTE_OPEN", func: "NT_GNU_BUILD_ATTRIBUTE_FUNC" };
+  const notes: BuildAttributeKey[] = [];
+  let section = "";
+  for (const line of r.stdout.split("\n")) {
+    const heading = /^Displaying notes found in: (.*)$/.exec(line);
+    if (heading) section = heading[1]!;
+    if (heading || line === "" || /^ {2}Owner +Data size \tDescription$/.test(line)) continue;
+    const m = /^ {2}GA([*$+!])(?:<([^>]+)>|([^:]+):)(.*?) +0x([0-9a-f]{8})\t(OPEN|func)\t/.exec(line);
+    if (!m) throw new Error(`readelf -nW ${path}: unexpected line ${JSON.stringify(line)}`);
+    const [, kind, numbered, named, value, size, type] = m;
+    notes.push({
+      section,
+      owner: "GA",
+      type: types[type!]!,
+      dataSize: Number.parseInt(size!, 16),
+      attribute: {
+        name: numbered === "stack prot" ? "stack protector" : (numbered ?? named!),
+        value: kind === "+" || kind === "!" ? value === "true" : value!,
+      },
+    });
   }
   return notes;
 }

@@ -174,6 +174,63 @@ test("[+RX-1/macho-honest] flags of a code signature that have no name are given
   assert.deepEqual(await read(), ["adhoc", "linker-signed", "0x44000000"]);
 });
 
+test("[+RX-1/macho-honest] of a file signed with a certificate it is said that only the hashes were checked", async () => {
+  const b = readFileSync(join(EXTRA, "..", "bin", "hello-aarch64-macos-s"));
+  const at = b.indexOf(Buffer.from("fade0cc0", "hex"));
+  const cd = b.indexOf(Buffer.from("fade0c02", "hex"));
+  const directory = b.subarray(cd, cd + b.readUInt32BE(cd + 4));
+  // the same code directory, and a blob of type 0x10000 beside it, which holds the certificates: empty when ad hoc
+  const signed = (cms: Buffer) => {
+    const head = Buffer.alloc(28);
+    const length = 28 + directory.length + 8 + cms.length;
+    [0xfade0cc0, length, 2, 0, 28, 0x10000, 28 + directory.length].forEach((v, i) => {
+      head.writeUInt32BE(v, i * 4);
+    });
+    const blob = Buffer.alloc(8);
+    blob.writeUInt32BE(0xfade0b01, 0);
+    blob.writeUInt32BE(8 + cms.length, 4);
+    return Buffer.concat([b.subarray(0, at), head, directory, blob, cms]);
+  };
+  const read = async (x: Buffer) => {
+    const r = await ask("inventory.macho", { path: put(x) });
+    const about = r.limitations.filter((l: string) => /certificate/.test(l));
+    return [r.data.slices[0].signature.cms, about, r.coverage, /signed with a certificate/.test(r.text)];
+  };
+  const said = "the certificate was not checked, nor that it signed this file: only the hashes were";
+  // what is said of the certificate is a fact about the file, and nothing in it that was not read
+  assert.deepEqual(await read(signed(Buffer.alloc(40, 1))), [true, [said], "complete", true]);
+  assert.deepEqual(await read(signed(Buffer.alloc(0))), [false, [], "complete", false]);
+});
+
+test("[+RX-1/macho-honest] a thread-local variable has the kind object, and a filter by the kind tls says so", async () => {
+  // beside the program's code a segment with one section, of the type S_THREAD_LOCAL_VARIABLES, and a variable in it
+  const name = (s: string) => Buffer.from(s.padEnd(16, "\0"));
+  const longs = (...values: bigint[]) => Buffer.from(new BigUint64Array(values).buffer);
+  const at = base(ARM64) + 0x1000n;
+  const segment = [name("__DATA"), longs(at, 0x1000n, 0n, 0n), words(3, 3, 1, 0)];
+  const section = [name("__thread_vars"), name("__DATA"), longs(at, 24n), words(0, 3, 0, 0, 0x13, 0, 0, 0)];
+  const symbols = [
+    { name: "_main", type: 0x0f, sect: 1, value: base(ARM64) + 0xf00n },
+    { name: "_counter", type: 0x0f, sect: 2, value: at },
+  ];
+  const path = put({ cpu: ARM64, commands: [command(0x19, ...segment, ...section)], symbols });
+  const listed = async (kind: string) => {
+    const r = await ask("inventory.symbols", { path, kind });
+    const rows = r.data.items.map((x: Any) => `${x.name} ${x.section}`);
+    return [rows, r.coverage, r.limitations.filter((x: string) => /thread-local/.test(x))];
+  };
+  const said =
+    "the thread-local variables that a Mach-O file names are listed as kind=object, in section __thread_vars";
+  assert.deepEqual(await listed("object"), [["_counter __DATA,__thread_vars"], "complete", []]);
+  assert.deepEqual(await listed("tls"), [[], "complete", [said]]);
+  // a universal file too; an ELF file says of a symbol itself that it is thread-local
+  const universal = join(import.meta.dirname, "..", "fixtures", "bin", "hello-universal-macos-s");
+  const both = await ask("inventory.symbols", { path: put(readFileSync(universal)), kind: "tls" });
+  assert.equal(both.limitations.filter((x: string) => x === said).length, 1);
+  const elf = await ask("inventory.symbols", { path: ELF, kind: "tls" });
+  assert.ok(!elf.limitations.some((x: string) => /thread-local/.test(x)));
+});
+
 test("[+RX-1/macho-honest] symbols are weak as llvm-nm says, and a common one has a size and no address, as in ELF", async () => {
   for (const name of ["symbol-kinds", "symbols-and-stabs", "only-commons", "indirect-symbols"]) {
     const { rows, coverage } = await symbolsOf(name);

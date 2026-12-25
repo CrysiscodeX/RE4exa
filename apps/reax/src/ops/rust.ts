@@ -1,7 +1,9 @@
 // inventory.rust: a Rust binary's cargo-auditable dependency list (.dep-v0) and the toolchain's
 // marks (the rustc commit), so a Rust binary built without cargo-auditable is still named Rust
-// when it holds one, and a file with none is reported absent, with the scope that was read
-// (leanrea LEAN-T13, rea REA-C14). Every bound is a named constant in src/readers/rust.ts.
+// when it holds one, and a file with none is reported absent, or unknown when not all of it could
+// be read, with the scope that was read (leanrea LEAN-T13, rea REA-C14). Every bound is a named
+// constant in src/readers/rust.ts.
+import { CoreError } from "@re4exa/core/errors";
 import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
 import "../errors.ts";
@@ -42,7 +44,19 @@ export interface RustSlice {
   scope: RustMarkers["scope"];
 }
 
-/** The whole answer for a file's bytes; `caps` lets the tests lower the bounds. */
+/** Where a slice was searched for marks, for the text. */
+function scopeText(arch: string, { scope, absent }: RustMarkers): string {
+  const none = absent.length
+    ? "read-only data without bytes in this file"
+    : scope.complete
+      ? "no section that Rust writes its read-only data to"
+      : "sections not read";
+  const cut = scope.complete || !scope.sections.length ? "" : ", not all of the read-only data";
+  return `${arch} ${scope.sections.join(" ") || none} (${scope.bytes} bytes${cut})`;
+}
+
+/** The whole answer for a file's bytes; `caps` lets the tests lower the bounds. A format without a
+ * section table that reax reads is refused: nothing in it would be searched. */
 export function rustInventory(
   b: Uint8Array,
   format: string,
@@ -55,18 +69,23 @@ export function rustInventory(
   markers: string[];
   slices: RustSlice[];
   packages: (RustPackage & { slice: string })[];
+  scopes: string[];
   limitations: string[];
 } {
+  if (!(LAYOUT_FORMATS as readonly string[]).includes(format))
+    throw new CoreError("bad_request", {
+      field: "path",
+      why: `a native binary (ELF, PE, Mach-O or WebAssembly); this file is ${format}`,
+    });
   const limitations: string[] = [];
   let slices: LayoutSlice[] = [];
-  if ((LAYOUT_FORMATS as readonly string[]).includes(format)) {
-    try {
-      slices = layout(b, format);
-    } catch (e) {
-      limitations.push(`the section table cannot be read: ${(e as Error).message}`);
-    }
+  try {
+    slices = layout(b, format);
+  } catch (e) {
+    limitations.push(`the section table cannot be read: ${(e as Error).message}`);
   }
   const out: RustSlice[] = [];
+  const scopes: string[] = [];
   const packages: (RustPackage & { slice: string })[] = [];
   let rustcVersion: string | null = null;
   const markers: string[] = [];
@@ -111,6 +130,7 @@ export function rustInventory(
       markers: m.markers,
       scope: m.scope,
     });
+    scopes.push(scopeText(s.arch, m));
   }
   const auditable = out.some((s) => s.deps);
   const known = markers.length > 0;
@@ -132,6 +152,7 @@ export function rustInventory(
     markers,
     slices: out,
     packages,
+    scopes,
     limitations: capNotes(limitations),
   };
 }
@@ -139,7 +160,7 @@ export function rustInventory(
 export const inventoryRust: Operation = {
   tool: "inventory",
   name: "inventory.rust",
-  summary: `A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: ${RUST_INFLATE_CAP / 1048576} MiB inflated, ${RUST_PACKAGE_CAP} packages, ${RUST_EDGE_CAP} edges (${RUST_LISTED_DEPS_CAP} listed per package), ${RUST_MARKER_CAP / 1048576} MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.`,
+  summary: `A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one (rust: false means that none was found). Bounded: ${RUST_INFLATE_CAP / 1048576} MiB inflated, ${RUST_PACKAGE_CAP} packages, ${RUST_EDGE_CAP} edges (${RUST_LISTED_DEPS_CAP} listed per package), ${RUST_MARKER_CAP / 1048576} MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.`,
   input: {
     type: "object",
     properties: {
@@ -172,7 +193,7 @@ export const inventoryRust: Operation = {
     const format = identifyBytes(bytes.subarray(0, IDENTIFY_HEAD), t.rel, size).format;
     const r = rustInventory(bytes, format);
     const p = pageStream(r.packages, args);
-    const { packages: _all, limitations, ...rest } = r;
+    const { packages: _all, scopes, limitations, ...rest } = r;
     const deps = r.slices.filter((s) => s.deps);
     return {
       data: { file: t.rel, format, ...rest, items: p.items, page: p.page },
@@ -187,7 +208,7 @@ export const inventoryRust: Operation = {
           (x) =>
             `  [${x.index}] ${x.name} ${x.version} (${x.source}${x.kind !== "runtime" ? `, ${x.kind}` : ""}${x.root ? ", root" : ""})${x.features.length ? ` features ${x.features.join(",")}` : ""}${x.dependsOn.length ? ` -> ${x.dependsOn.join(", ")}` : ""}`,
         ),
-        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || (s.scope.complete ? "no read-only data" : format === "wasm" ? "sections not read" : "read-only data without bytes in this file")} (${s.scope.bytes} bytes${s.scope.complete || !s.scope.sections.length ? "" : ", not all of the read-only data"})`).join("; ") || `no sections (${format})`}`,
+        `  scope: ${scopes.join("; ") || `no sections (${format})`}`,
       ].join("\n"),
       coverage: limitations.length ? "partial" : "complete",
       limitations,

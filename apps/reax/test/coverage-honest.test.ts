@@ -47,6 +47,12 @@ const UNREAD = [
   FACTS_MACHO,
   SLICES_FIXTURE,
 ];
+/** Programs whose exports trie has names that their symbol table does not, and how many (macho-exports.test.ts). */
+const ONLY_IN_TRIE: Record<string, number> = {
+  "binds-chained-aarch64-macos": 6,
+  "binds-x86_64-macos": 8,
+  "rust-deps-aarch64-apple-darwin": 284,
+};
 /** The operations that read the same symbol slices. */
 const SLICE_OPS = ["inventory.overview", "inventory.symbols", "inventory.procedures"];
 
@@ -127,6 +133,10 @@ const noDelay = () =>
   });
 
 const GO_TABLE = "the Go function table also has function starts and was not read here: use inventory.go";
+/** A fact about what .pdata is, said of every x64 file that has one: it leaves nothing out that the file declares. */
+const LEAVES = ".pdata need not list a function that calls no other, so such functions may be missing here";
+const ENTRY_ONLY =
+  "1 functions are known only by a table that gives no sizes (exports, the entry point, or the Control Flow Guard, SafeSEH or TLS tables)";
 
 test("[+RX-1/coverage-overview] an intact file whose tables are all read is complete in overview, symbols and procedures, stripped or not", async () => {
   let stripped = 0;
@@ -145,13 +155,16 @@ test("[+RX-1/coverage-overview] an intact file whose tables are all read is comp
       // (object-files.test.ts); these results say so
       const unread = f.startsWith("go-") && f.endsWith(".exe") ? [GO_TABLE] : [];
       if (f === "go-symtab-x86_64-windows.exe") unread.unshift("the COFF symbol table (1988 entries) is not read yet");
-      if (unread.length) assert.deepEqual(r.limitations, unread, `${op} ${f}`);
+      if (unread.length) assert.deepEqual(r.limitations, [...unread, LEAVES, ENTRY_ONLY], `${op} ${f}`);
       // an object file of macOS has no exports trie, so inventory.native lists no exports of it and says so
       // (native-records.test.ts); these operations show no list of exports
       const untried = r.limitations.filter((l) => l.endsWith("without an exports trie are not listed"));
       assert.equal(untried.length, 0, `${op} ${f}`);
       const unlinked = f === OBJECT_FIXTURE || f === FACTS_ELF;
-      const want = unread.length || unlinked || UNREAD.includes(f) ? "partial" : "complete";
+      const only = ONLY_IN_TRIE[f];
+      const lacks = `${only} exported names are only in the exports trie and are not listed here: inventory.native lists exported names, up to 5000 with limit`;
+      assert.equal(r.limitations.includes(lacks), only !== undefined, `${op} ${f}`);
+      const want = unread.length || unlinked || only || UNREAD.includes(f) ? "partial" : "complete";
       assert.equal(r.coverage, want, `${op} ${f}: ${r.limitations.join("; ")}`);
       if (r.limitations.some((l) => /stripped/.test(l))) stripped++;
       n++;
@@ -159,6 +172,31 @@ test("[+RX-1/coverage-overview] an intact file whose tables are all read is comp
   assert.ok(n >= 60 && stripped >= 18, `${n} results, ${stripped} of stripped ELF files`);
   const whole = (await runOperation("inventory.overview", { path: EXE }, { workspace: BIN })) as Result;
   assert.equal(whole.data.slices[0].procedures.total, 44);
+});
+
+test("[+RX-1/coverage-overview] where every table of symbols and functions is in the file and a section is not whole, only overview is partial, for the entropy it can't give", async () => {
+  const whole = readFileSync(join(BIN, "hello-x86_64-windows-gnu-s.exe"));
+  await withDir(async (run) => {
+    for (const [b, own] of [
+      [whole, []],
+      [
+        whole.subarray(0, whole.length - 64),
+        ["1 sections run past the end of the file; their entropy could not be computed"],
+      ],
+    ] as const) {
+      const [overview, symbols, procedures] = [
+        await run("inventory.overview", b),
+        await run("inventory.symbols", b),
+        await run("inventory.procedures", b),
+      ];
+      assert.deepEqual([symbols.coverage, procedures.coverage], ["complete", "complete"]);
+      assert.equal(overview.coverage, own.length ? "partial" : "complete");
+      assert.deepEqual(
+        overview.limitations.filter((x: string) => /entropy/.test(x)),
+        own,
+      );
+    }
+  });
 });
 
 test("[-RX-1/coverage-overview] a declared table that was not read makes overview, symbols and procedures partial, and names it", async () => {
@@ -256,10 +294,10 @@ test("[-RX-1/coverage-overview] a declared table that was not read makes overvie
       if (!functions) native++;
     }
     assert.deepEqual([native, cases.length], [8, 16]);
-    // no procedures found, and no claim that there are none
+    // only the entry point and two TLS callbacks are found, and there is no claim that these are all
     for (const b of [arm64(), noPdata()]) {
       const r = await run("inventory.overview", b);
-      assert.deepEqual([r.data.slices[0].procedures.total, r.coverage], [0, "partial"]);
+      assert.deepEqual([r.data.slices[0].procedures.total, r.coverage], [3, "partial"]);
     }
     // a slice of a universal binary that runs past the end of the file
     const fat = readFileSync(join(BIN, "hello-universal-macos-s"));
@@ -354,7 +392,7 @@ test("[+RX-1/coverage-overview] over every fixture and path-only operation, a li
         const r = await attempt(() => run(op.name, readFileSync(join(dir, f)), {}, f), `${op.name} ${f}`);
         if (!r) continue;
         n++;
-        const said = r.limitations.filter((l) => NOT_READ.test(l));
+        const said = r.limitations.filter((l) => NOT_READ.test(l) && l !== LEAVES);
         if (r.coverage === "complete") assert.deepEqual(said, [], `${op.name} ${f}`);
         else assert.ok(r.limitations.length, `${op.name} ${f}: partial, with no reason`);
       }

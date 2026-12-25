@@ -2,9 +2,9 @@
 // Mach-O file, the compressed symbol table and ARM's unwind table of an ELF file, and Go's own function
 // table. Where no table that is read lists a file's functions, the result names these and is partial. Which
 // of them have an entry was checked with llvm-dwarfdump --eh-frame, llvm-objdump --unwind-info, readelf -u,
-// and xz with llvm-nm. A PE file names no section after Go's table: there Go's build information tells of it or, where
-// there is none, as before Go 1.13, the table itself.
-import { goBuildInfo, oldTable } from "./go.ts";
+// and xz with llvm-nm. A PE file names no section after Go's table, and an ELF file need not: there Go's build
+// information tells of it or, where there is none, as before Go 1.13, the table itself.
+import { goBuildInfo, oldTable, ownTable } from "./go.ts";
 import type { LayoutSlice, Region } from "./layout.ts";
 
 /** What is said of such tables. `here`: they have bytes in this file, not only a header, as in a dSYM. */
@@ -102,13 +102,19 @@ export function goTable(b: Uint8Array, s: LayoutSlice, named: number): string[] 
   return [`${text} here: use inventory.go${s.base ? ", which reads the file's first slice" : ""}`];
 }
 
-/** What to say of Go's function table in a PE file, where no section is named after it: a program whose build information
- * names a Go version has one, and without build information, which Go before 1.13 does not write, a table of Go 1.2 to
- * 1.15 is looked for. The unwind table that is read there (.pdata) need not list every function. inventory.go reads the
- * table of Go 1.16 and later. */
-export function goTableOfPe(b: Uint8Array, s: LayoutSlice): string[] {
-  const own = goBuildInfo(b, s);
-  if (own ? !own.goVersion : oldTable(b, s) === null) return [];
-  const here = !own || /^go1\.(\d|1[0-5])(?!\d)/.test(own.goVersion!) ? "" : " here: use inventory.go";
-  return [`the Go function table also has function starts and was not read${here}`];
+/** The same for a stripped ELF file. The system's linker can put the table among other data (.data.rel.ro), as in
+ * position-independent programs that Linux distributions build: then no section is named after it. */
+export const goTableOfElf = (b: Uint8Array, s: LayoutSlice): string[] =>
+  s.sections.some((y) => GO_TABLES.includes(y.name)) ? goTable(b, s, 0) : goTableUnnamed(b, s);
+
+/** What to say of Go's function table in a file where no section is named after it, as in every PE file: a program whose
+ * build information names a Go version has one. Without build information, which Go before 1.13 does not write and some
+ * programs leave out, a table of Go 1.16 or later counts when the program's own module data points at it, since any other
+ * may be data that the program carries, and else one of Go 1.2 to 1.15 is looked for. The unwind table that is read there
+ * (.pdata or .eh_frame) need not list every function. inventory.go reads the table of Go 1.16 and later. */
+export function goTableUnnamed(b: Uint8Array, s: LayoutSlice): string[] {
+  const version = goBuildInfo(b, s)?.goVersion;
+  const listed = version ? !/^go1\.(\d|1[0-5])(?!\d)/.test(version) : ownTable(b, s);
+  if (!version && !listed && oldTable(b, s) === null) return [];
+  return [`the Go function table also has function starts and was not read${listed ? " here: use inventory.go" : ""}`];
 }

@@ -6,7 +6,7 @@ export interface SynthPe {
   plus: boolean;
   /** The load configuration's own Size field. */
   size: number;
-  /** All known guard flags and a stride of 5 in bits 28-31. */
+  /** Bits 0-27 are flags, bits 28-31 the stride of the CF function table. */
   guardFlags: number;
   dllCharacteristics: number;
 }
@@ -15,6 +15,12 @@ export const SYNTH: SynthPe[] = [
   { name: "synth-pe32plus-full", plus: true, size: 0x118, guardFlags: 0x5001ff00, dllCharacteristics: 0xc1e0 },
   { name: "synth-pe32-full", plus: false, size: 0xac, guardFlags: 0x5001ff00, dllCharacteristics: 0x4140 },
   { name: "synth-pe32-short", plus: false, size: 0x5c, guardFlags: 0x00000500, dllCharacteristics: 0x0540 },
+  // every flag that has a name, in a structure that ends where the last field reax reads ends
+  { name: "synth-pe32plus-newest", plus: true, size: 0x140, guardFlags: 0x53dfff00, dllCharacteristics: 0xc1e0 },
+  { name: "synth-pe32-newest", plus: false, size: 0xc0, guardFlags: 0x53dfff00, dllCharacteristics: 0x4140 },
+  // a structure that is 32 bytes longer, and a flag that has no name
+  { name: "synth-pe32plus-longer", plus: true, size: 0x160, guardFlags: 0x00000500, dllCharacteristics: 0xc1e0 },
+  { name: "synth-pe32-unnamed-flag", plus: false, size: 0xc0, guardFlags: 0x00200500, dllCharacteristics: 0x4140 },
 ];
 
 const SECTION_RVA = 0x1000;
@@ -66,8 +72,8 @@ export function buildSynth(c: SynthPe): Buffer {
   b.writeUInt32LE(0x400, sec + 16); // raw size
   b.writeUInt32LE(RAW, sec + 20);
   b.writeUInt32LE(0x40000040, sec + 36);
-  // a different byte in every position of the configuration, then the fields that need real values
-  for (let i = 0; i < c.size; i++) b[RAW + i] = (i * 37 + 11) & 0xff;
+  // a pattern without a repeated field in the configuration, then the fields that need real values
+  for (let i = 0; i < c.size; i++) b[RAW + i] = (i * 37 + 11 + (i >> 8)) & 0xff;
   const pw = c.plus ? 8 : 4;
   const base = c.plus ? 0x140000000n : 0x400000n;
   const put = (off: number, v: bigint, w: number) => {

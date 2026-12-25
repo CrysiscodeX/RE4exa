@@ -74,7 +74,9 @@ export const inventoryNotes: Operation = {
               ? `Go build ID ${n.goBuildId}`
               : n.packaging
                 ? n.packaging
-                : `${n.descSize} bytes`;
+                : n.attribute
+                  ? `${n.attribute.name}: ${n.attribute.value}${n.descSize ? `, ${n.descSize} bytes` : ""}`
+                  : `${n.descSize} bytes`;
     return {
       data: { file: f.rel, notes },
       text: [
@@ -243,6 +245,9 @@ export const inventoryMacho: Operation = {
         limitations.push(...prefixNotes(s.arch, m.notes));
       } else limitations.push(`${s.arch}: the slice at ${s.base} has no Mach-O header and is not listed`);
     }
+    const certificate = slices.some((s) => s.signature?.cms)
+      ? ["the certificate was not checked, nor that it signed this file: only the hashes were"]
+      : [];
     const sigLine = (s: (typeof slices)[number]) => {
       const sig = s.signature;
       if (!sig) return "  unsigned";
@@ -260,7 +265,7 @@ export const inventoryMacho: Operation = {
         ]),
       ].join("\n"),
       coverage: limitations.length ? "partial" : "complete",
-      limitations: capNotes(limitations),
+      limitations: [...capNotes(limitations), ...certificate],
     };
   },
 };

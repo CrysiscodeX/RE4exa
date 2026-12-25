@@ -423,6 +423,109 @@ test("[-RX-1/slice-names] a slice is named by its own header, without the flags 
   });
 });
 
+/** Two programs in one file, each with one function of its own; asked for by name, an answer about either is complete. */
+const PAIR = [X86_64, ARM64].map((cpu) => ({
+  bytes: buildMacho({ cpu, symbols: [{ name: `_only_${cpu}`, type: 0xf, sect: 1, value: base(cpu) + 0xf00n }] }),
+})) as [Part, Part];
+const lookedAt = (r: Result) => r.limitations.filter((x) => x.includes("was looked at"));
+
+test("[+RX-1/slice-names] [+rea.tool/list_names] [+rea.tool/list_procedures] [+rea.tool/address_name] asked without `arch`, an answer about the first of several slices is partial and names the others; asked with it, or about a file with one slice, it is as it was", async () => {
+  const others = "only the x86_64 slice was looked at; the file also has aarch64: name one with arch";
+  const at = `0x${(base(X86_64) + 0xf00n).toString(16)}`;
+  await withDir(async (run) => {
+    const file = universal(PAIR);
+    for (const [op, args] of [
+      ["inventory.symbols", {}],
+      ["inventory.procedures", {}],
+      ["read.symbol", { name: `_only_${X86_64}` }],
+      ["read.symbol", { address: at }],
+      ["read.address", { address: at }],
+    ] as [string, Any][]) {
+      const named = await run(op, file, { ...args, arch: "x86_64" });
+      assert.deepEqual([named.data.arch, named.coverage, lookedAt(named)], ["x86_64", "complete", []], op);
+      const first = await run(op, file, args);
+      assert.deepEqual([first.data, first.text], [named.data, named.text], op);
+      assert.deepEqual([first.coverage, first.limitations], ["partial", [others, ...named.limitations]], op);
+      for (const one of [PAIR[0].bytes, universal([PAIR[0]])]) {
+        const alone = await run(op, one, args);
+        assert.deepEqual([alone.coverage, alone.limitations], ["complete", named.limitations], op);
+      }
+    }
+    // a function that only the second slice has is not found without `arch`, and the answer says where it did not look
+    const name = `_only_${ARM64}`;
+    const missed = await run("read.symbol", file, { name });
+    assert.deepEqual([missed.data.found, missed.coverage, lookedAt(missed)], [false, "partial", [others]]);
+    assert.equal((await run("read.symbol", file, { name, arch: "arm64" })).data.found, true);
+  });
+});
+
+test("[+RX-1/slice-names] [+rea.tool/address_to_file_offset] without `arch` a file offset is looked up in the slice that loads it, and nothing is said of the others", async () => {
+  await withDir(async (run) => {
+    for (const { arch, offset, size, nm } of KEYS) {
+      // the slice's variable: where its value is last, after the code that returns it, and where llvm-nm says it is
+      const at = FILE.lastIndexOf(words(VALUE[arch]!), offset + size - 4);
+      assert.ok(at > offset && at < offset + size, arch);
+      const r = await run("read.address", FILE, { offset: at });
+      assert.deepEqual([r.data.arch, r.data.offset], [NAME[arch], at]);
+      assert.equal(BigInt(r.data.address), BigInt(nm.find((x) => x.name === `_reax_data_${arch}`)!.addr), arch);
+      assert.deepEqual(r, await run("read.address", FILE, { offset: at, arch }), arch);
+      assert.deepEqual(lookedAt(r), []);
+    }
+  });
+});
+
+test("[-RX-1/slice-names] [-rea.tool/address_to_file_offset] an offset that no slice loads is answered by the first with the limitation, and one slice does not answer for bytes of another that its segment claims", async () => {
+  const others = "only the x86_64 slice was looked at; the file also has aarch64: name one with arch";
+  await withDir(async (run) => {
+    const file = universal(PAIR);
+    const starts = [16, 36].map((i) => file.readUInt32BE(i)) as [number, number];
+    for (const offset of [0, starts[1] - 1, file.length + 100]) {
+      const r = await run("read.address", file, { offset });
+      assert.deepEqual([r.data.arch, r.data.address, r.coverage, r.limitations], ["x86_64", null, "partial", [others]]);
+      assert.equal(r.data.why, "no segment loads this offset");
+      const named = await run("read.address", file, { offset, arch: "x86_64" });
+      assert.deepEqual([named.data, named.coverage, named.limitations], [r.data, "complete", []]);
+    }
+    // the first slice's segment says that it goes on over the second one
+    const long = Buffer.from(file);
+    long.writeBigUInt64LE(0x10000n, long.indexOf("__TEXT", starts[0]) + 24);
+    long.writeBigUInt64LE(0x10000n, long.indexOf("__TEXT", starts[0]) + 40);
+    // an empty slice at the start of the second one
+    const empty = universal([{ bytes: Buffer.alloc(0), cpu: X86, subtype: 3 }, PAIR[1]]);
+    for (const [b, at] of [
+      [long, starts[1]],
+      [empty, empty.readUInt32BE(36)],
+    ] as const) {
+      const r = await run("read.address", b, { offset: at + 0xf00 });
+      assert.deepEqual(
+        [r.data.arch, BigInt(r.data.address), r.coverage],
+        ["aarch64", base(ARM64) + 0xf00n, "complete"],
+      );
+    }
+  });
+});
+
+test("[-RX-1/slice-names] [-rea.tool/list_names] of more than 8 other slices 8 are named and the rest counted", async () => {
+  await withDir(async (run) => {
+    for (const [n, more] of [
+      [9, ""],
+      [10, ", and 1 more"],
+      [64, ", and 55 more"],
+    ] as const) {
+      const named = Array.from({ length: 8 }, (_, i) => `arm64e#${i + 2}`).join(", ");
+      const want = `only the arm64e slice was looked at; the file also has ${named}${more}: name one with arch`;
+      const r = await run(
+        "inventory.symbols",
+        universal(
+          Array.from({ length: n }, () => ({ bytes: slice("arm64e") })),
+          true,
+        ),
+      );
+      assert.deepEqual([r.coverage, lookedAt(r)], ["partial", [want]]);
+    }
+  });
+});
+
 /** The operations that put the notes about every slice of a file into one list. */
 const MERGED = ["inventory.overview", "session.index"];
 /** How many notes a list stands for: those it shows, and those its last line counts. */
@@ -468,8 +571,15 @@ test("[-RX-1/slice-names] of the notes about several slices 50 are shown and the
       [Array.from({ length: 64 }, () => small), 2, "complete"],
     ] as const) {
       const file = universal([...parts], true);
-      const one = await run("inventory.symbols", file);
+      const one = await run("inventory.symbols", file, { arch: parts === bad ? "x86_64" : "arm64" });
       assert.deepEqual([counted(one.limitations), one.coverage], [each, coverage]);
+      // without `arch` it also says that the other slices were not looked at
+      const first = await run("inventory.symbols", file);
+      assert.deepEqual([counted(first.limitations), first.coverage], [each + 1, "partial"]);
+      assert.match(
+        first.limitations[0]!,
+        /^only the \S+ slice was looked at; the file also has aarch64.*: name one with arch$/,
+      );
       const { limitations, coverage: whole } = await run("session.index", file);
       const hidden = parts.length * each - 50;
       assert.deepEqual(

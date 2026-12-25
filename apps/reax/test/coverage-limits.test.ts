@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
 import { runOperation } from "../src/ops/registry.ts";
-import { goBuildInfo } from "../src/readers/go.ts";
+import { goBuildInfo, goRecords } from "../src/readers/go.ts";
 import {
   addressToOffset,
   type LayoutSlice,
@@ -290,16 +290,16 @@ test("[-RX-1/note-amplification] false Go headers cost nothing: one module text 
   const long = Buffer.concat([text(1_100_000), Buffer.from(line), Buffer.alloc(1_100_000, 0x61)]);
   assert.equal(goBuildInfo(long, null, unread)?.path, "example.com/x");
   assert.match(unread.join(), /the module information is 1100000 bytes; the first 1048576 were read/);
-  // of several texts, the one after the first Go version, or the first where none is named; within the same limit
+  // of several texts the first, also where only a later record names a Go version; within the same limit
   const other = "path\texample.com/y\n";
   const both = (version: string) =>
     Buffer.concat([text(line.length, "unknown"), Buffer.from(line), text(other.length, version), Buffer.from(other)]);
-  const paths = ["go1.22", "unknown"].map((version) => goBuildInfo(both(version), null));
+  const paths = ["go1.22", "unknown"].map((version) => goRecords(both(version), null));
   assert.deepEqual(
-    paths.map((x) => [x?.goVersion, x?.path]),
+    paths.map((x) => [x.own?.goVersion, x.own?.path, x.carried.map((y) => y.path)]),
     [
-      ["go1.22", "example.com/y"],
-      [null, "example.com/x"],
+      [null, "example.com/x", ["example.com/y"]],
+      [null, "example.com/x", []],
     ],
   );
   const cut: string[] = [];
