@@ -102,6 +102,43 @@ const functions = (f: string, format: string): { funcs: Fn[]; version: string | 
   return goFunctions(b, layout(b, format)[0]!);
 };
 
+/** The function starts Apple's linker wrote, as Apple's own tool lists them; null without them or without the tool. */
+function starts(f: string): Set<string> | null {
+  const r = spawnSync("dyld_info", ["-function_starts", f], { encoding: "utf8", maxBuffer: 1 << 28, timeout: 120_000 });
+  if (r.error || r.status !== 0) return null;
+  const all = [...r.stdout.matchAll(/^\s+0x([0-9A-Fa-f]+)\b/gm)].map((m) => `0x${m[1]!.toLowerCase().replace(/^0+(?=.)/, "")}`);
+  return all.length ? new Set(all) : null;
+}
+
+/** The first 16 bytes at an address of a 64-bit Mach-O program that is not universal, from its own load commands. */
+function codeOf(f: string): ((address: string, further?: number) => string | null) | null {
+  const b = readFileSync(f);
+  if (b.readUInt32LE(0) !== 0xfeedfacf) return null;
+  const parts: { va: bigint; size: bigint; offset: bigint }[] = [];
+  for (let i = b.readUInt32LE(16), at = 32; i > 0; i--, at += b.readUInt32LE(at + 4))
+    if (b.readUInt32LE(at) === 0x19)
+      parts.push({ va: b.readBigUInt64LE(at + 24), offset: b.readBigUInt64LE(at + 40), size: b.readBigUInt64LE(at + 48) });
+  return (address, further = 0) => {
+    const a = BigInt(address) + BigInt(further);
+    const p = parts.find((x) => a >= x.va && a < x.va + x.size);
+    if (!p) return null;
+    const o = Number(a - p.va + p.offset);
+    return b.toString("hex", o, o + 16);
+  };
+}
+/** The instruction with which most Go functions start: the comparison of the stack pointer with the goroutine's limit. */
+const STACK_CHECK = /^(900b40f9|493b6610)/;
+
+/** What the code itself says of the addresses: how many start with that instruction, and how many 16 bytes further. */
+function codeSays(f: string, funcs: Fn[]): string {
+  const code = codeOf(f);
+  if (!code) return "";
+  const n = (further: number) => funcs.filter((x) => x.entry !== null && STACK_CHECK.test(code(x.entry, further) ?? "")).length;
+  const s = starts(f);
+  const held = s && funcs.filter((x) => x.entry !== null && s.has(x.entry)).length;
+  return `, stack check at ${n(0)} (16 bytes further ${n(16)})${s ? `, ${held} are among Apple's ${s.size} function starts` : ""}`;
+}
+
 /** Compares one program; `twin` is the same program without its symbol table. */
 async function compare(f: string, label: string, twin?: string): Promise<void> {
   const format = formatOf(f);
@@ -137,6 +174,7 @@ async function compare(f: string, label: string, twin?: string): Promise<void> {
     if (examples.length) line += ` ${examples.join(" | ")}`;
     if (counts.different || counts.noAddress) ok = false;
   }
+  if (fns && format === "macho") line += codeSays(f, fns.funcs);
   if (r.limitations.length) line += `; limitations: ${r.limitations.join(" | ").slice(0, 300)}`;
   if (twin) {
     const t = functions(twin, format);
@@ -145,6 +183,14 @@ async function compare(f: string, label: string, twin?: string): Promise<void> {
     const names = JSON.stringify(t?.funcs.map((x) => x.name)) === JSON.stringify(fns?.funcs.map((x) => x.name));
     line += `; stripped twin ${equal ? "equal" : names ? "has the same names, other addresses" : `differs (${t?.funcs.length ?? "no table"})`}`;
     if (t?.unread.length) line += ` ${t.unread.join(" | ").slice(0, 300)}`;
+    const [a, b] = [codeOf(f), codeOf(twin)];
+    if (a && b && t && fns && names) {
+      const alike = (further: number) =>
+        fns.funcs.filter((x, i) => x.entry && t.funcs[i]!.entry && a(x.entry) === b(t.funcs[i]!.entry!, further)).length;
+      const [here, there] = [alike(0), alike(16)];
+      line += `, the same first 16 bytes of code for ${here} (16 bytes further ${there})${codeSays(twin, t.funcs)}`;
+      if (here < t.funcs.length * 0.8) ok = false;
+    }
     if (!names || !t || t.funcs.some((x) => x.entry === null)) ok = false;
   }
   say(ok, line);
@@ -239,6 +285,7 @@ const cellars = ["/opt/homebrew/Cellar", "/usr/local/Cellar"].flatMap(list).flat
 const root = go(["env", "GOROOT"]).stdout.trim();
 const folders = [
   ...["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/usr/sbin"],
+  ...(process.env.GO_MAC_FOLDERS?.split(":") ?? []),
   ...cellars.flatMap((d) => [join(d, "bin"), join(d, "libexec"), join(d, "libexec/bin"), join(d, "sbin")]),
   ...[...new Set([root, ...toolchains])].flatMap((d) => [join(d, "bin"), ...list(join(d, "pkg/tool"))]),
 ];
@@ -261,7 +308,7 @@ for (const f of folders.flatMap(list)) {
       continue;
     }
     compared++;
-    await compare(real, real);
+    await compare(real, real, existsSync(`${real}.stripped`) ? `${real}.stripped` : undefined);
     continue;
   }
   const r = await runOperation("inventory.go", { path: basename(real), limit: 1 }, { workspace: dirname(real), home: join(work, "rx") });
