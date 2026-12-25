@@ -439,7 +439,7 @@ test("[-RX-PM/index-search] a digest that was never indexed gives pm_not_indexed
   }
 });
 
-test("[-RX-PM/index-search] an answer without a row says that only stored names are found, with a query or without one; an answer with rows says nothing", async () => {
+test("[-RX-PM/index-search] every answer says that only stored names are found, with rows and without, with a query and without one", async () => {
   const h = homeDir();
   try {
     const ctx = ctxFor(h.home, BIN);
@@ -452,8 +452,8 @@ test("[-RX-PM/index-search] an answer without a row says that only stored names 
     const note =
       "only names that session.index stored are found here: its answer says what of the file it did not read";
     assert.deepEqual(await said({ query: "no such name" }), [false, "complete", [note]]);
-    assert.deepEqual(await said({ query: "reax_" }), [true, "complete", []]);
-    assert.deepEqual(await said({}), [true, "complete", []]);
+    assert.deepEqual(await said({ query: "reax_" }), [true, "complete", [note]]);
+    assert.deepEqual(await said({}), [true, "complete", [note]]);
     assert.deepEqual(await said({ path: stripped }), [false, "complete", [note]]);
   } finally {
     h.done();

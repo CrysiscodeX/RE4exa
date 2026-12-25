@@ -212,7 +212,8 @@ export const sessionIndex: Operation = {
 /** An FTS5 query that matches `text` literally: one quoted phrase, inner quotes doubled. */
 export const ftsPhrase = (text: string) => `"${text.replaceAll('"', '""')}"`;
 
-/** Said when no stored row is found: the file may have names in a table that the index does not hold. */
+/** Said with every answer: the file may have names in a table that the index does not hold, and an answer with a
+ * few of them looks as whole as one with all. */
 const ONLY_STORED =
   "only names that session.index stored are found here: its answer says what of the file it did not read";
 
@@ -325,7 +326,7 @@ export const searchSymbols: Operation = {
         ),
       ].join("\n"),
       coverage: "complete",
-      limitations: total === 0 ? [ONLY_STORED] : [],
+      limitations: [ONLY_STORED],
     };
   },
 };
