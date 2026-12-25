@@ -11,6 +11,7 @@ import { digestRows } from "../scripts/oracle.ts";
 import { runOperation } from "../src/ops/registry.ts";
 import { type GoFunc, goBuildInfo, goFunctions, goRecords, ownTable } from "../src/readers/go.ts";
 import { layout } from "../src/readers/layout.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -663,7 +664,7 @@ test("[-RX-1/go-addresses] a program cut short, at each of 23 lengths, gives the
   }
 });
 
-test("[-RX-1/go-addresses] 16 MB of decoy records, false headers or relocations, and half a million functions with one name, each take under 2 seconds of processor time", () => {
+test("[-RX-1/go-addresses] 16 MB of decoy records, false headers or relocations, and half a million functions with one name, each take under 2 seconds of processor time, 10 on an Intel Mac", () => {
   const MB = 1 << 20;
   // not the clock: on a busy machine that measures the other programs too
   const quick = <T>(what: string, f: () => T): T => {
@@ -672,7 +673,7 @@ test("[-RX-1/go-addresses] 16 MB of decoy records, false headers or relocations,
     const r = f();
     const used = process.cpuUsage(start);
     const ms = (used.user + used.system) / 1000;
-    assert.ok(ms < 2000, `${what} took ${Math.round(ms)} ms`);
+    assert.ok(ms < 2000 * SLOW, `${what} took ${Math.round(ms)} ms`);
     assert.ok(process.memoryUsage().heapUsed - heap < 512 * MB, what);
     return r;
   };

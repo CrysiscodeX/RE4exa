@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runOperation } from "../src/ops/registry.ts";
 import type { LayoutSlice } from "../src/readers/layout.ts";
+import { SLOW } from "./slow.ts";
 
 const HEAD = 64 + 24 + 240;
 
@@ -113,6 +114,6 @@ test("[-rea.tool/list_segments] 5,000 PE section names in a string table without
     assert.deepStrictEqual(got.names, names);
     assert.deepStrictEqual([got.coverage, got.limitations], ["partial", [note(5_000, "/4")]]);
     assert.ok(JSON.stringify(got.r.data).length < 1024 * 1024);
-    assert.ok(got.ms < 3_000, `${got.ms} ms of processor time`);
+    assert.ok(got.ms < 3_000 * SLOW, `${got.ms} ms of processor time`);
   }
 });

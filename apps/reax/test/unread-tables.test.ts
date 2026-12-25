@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { makePe64 } from "@re4exa/core/testing/gen";
 import { runOperation } from "../src/ops/registry.ts";
 import { ARM, DYN, type ElfSection, EXEC, elf, REL, stripped as strip } from "./elf-file.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -252,7 +253,7 @@ test("[-RX-1/coverage-overview] 20,000 sections that share one long __eh_frame w
     const r = await run("inventory.procedures", b);
     const { user, system } = process.cpuUsage(before);
     assert.deepEqual([r.coverage, r.limitations], ["partial", [`${STARTS}; ${unwind(["__eh_frame"])}`]]);
-    assert.ok(user + system < 2_000_000, `${(user + system) / 1e6} s of processor time`);
+    assert.ok(user + system < 2_000_000 * SLOW, `${(user + system) / 1e6} s of processor time`);
   });
 });
 

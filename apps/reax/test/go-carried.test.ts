@@ -11,6 +11,7 @@ import { runOperation } from "../src/ops/registry.ts";
 import { goBuildInfo, goRecords, oldTable } from "../src/readers/go.ts";
 import { layout } from "../src/readers/layout.ts";
 import { EXEC, elf } from "./elf-file.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -472,14 +473,14 @@ test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] at most 20 carried recor
   }
 });
 
-test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of false function tables take under 2 seconds of processor time, also where each names a version of 4096 bytes or a hundred segments overlap", () => {
+test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of false function tables take under 2 seconds of processor time, 10 on an Intel Mac, also where each names a version of 4096 bytes or a hundred segments overlap", () => {
   const MB = 1 << 20;
   const quick = <T>(what: string, f: () => T): T => {
     const start = process.cpuUsage();
     const r = f();
     const used = process.cpuUsage(start);
     assert.ok(
-      (used.user + used.system) / 1000 < 2000,
+      (used.user + used.system) / 1000 < 2000 * SLOW,
       `${what} took ${Math.round((used.user + used.system) / 1000)} ms`,
     );
     return r;

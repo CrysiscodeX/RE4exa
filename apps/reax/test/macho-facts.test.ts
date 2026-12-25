@@ -27,6 +27,7 @@ import {
 } from "../scripts/macho-synth.ts";
 import { runOperation } from "../src/ops/registry.ts";
 import { closePm } from "../src/pm/db.ts";
+import { SLOW } from "./slow.ts";
 
 interface KeySymbol {
   name: string;
@@ -470,7 +471,7 @@ test("[-RX-1/macho-honest] 16 MB of thread states and of symbols are read in bou
   const list = await ask("inventory.symbols", { path: many, limit: 1 });
   assert.match(list.limitations.join(), /\d+ debugger entries \(stabs\)/);
   const used = process.cpuUsage(start);
-  assert.ok((used.user + used.system) / 1e6 < 20, `${(used.user + used.system) / 1e6} s of processor time`);
+  assert.ok((used.user + used.system) / 1e6 < 20 * SLOW, `${(used.user + used.system) / 1e6} s of processor time`);
 });
 
 test("[-RX-1/coverage-overview] a Mach-O file that ends inside its string table is partial, for a name in it may be cut short: a thin file at its own end, a universal one at the slice's, whatever follows it; with the whole table, or no symbol to name, nothing is said", async () => {

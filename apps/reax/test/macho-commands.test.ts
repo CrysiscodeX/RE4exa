@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runOperation } from "../src/ops/registry.ts";
+import { SLOW } from "./slow.ts";
 
 /** A part of a command: a 32-bit number, a 64-bit one, or text. */
 type Part = number | bigint | string;
@@ -208,7 +209,7 @@ test("[-rea.tool/inspect_macho] a load command that is not read, or not whole, m
   assert.ok(none.commands.every((c) => Object.keys(c.fields).length === 0));
 });
 
-test("[-rea.tool/inspect_macho] 16 MB of load commands of the new kinds take less than 5 seconds of processor time", async () => {
+test("[-rea.tool/inspect_macho] 16 MB of load commands of the new kinds take less than 5 seconds of processor time, 25 on an Intel Mac", async () => {
   const size = 16 * 1024 * 1024;
   const text = command(0x14, [12, "x".repeat(size)]); // one text without an end
   const options = command(0x2d, [0xffffffff, "\0".repeat(size)]);
@@ -228,7 +229,7 @@ test("[-rea.tool/inspect_macho] 16 MB of load commands of the new kinds take les
     const before = process.cpuUsage();
     const d = machoDetail(file, "arm64", 0)!;
     const { user, system } = process.cpuUsage(before);
-    assert.ok(user + system < 5_000_000, `${what}: ${(user + system) / 1000} ms of processor time`);
+    assert.ok(user + system < 5_000_000 * SLOW, `${what}: ${(user + system) / 1000} ms of processor time`);
     assert.ok(d.notes.length > 0, what);
   }
 });

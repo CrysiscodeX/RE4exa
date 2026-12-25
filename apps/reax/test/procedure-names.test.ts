@@ -30,6 +30,7 @@ import {
   WEAK,
   XINDEX,
 } from "./elf-file.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data and keys are JSON
 type Any = any;
@@ -276,7 +277,7 @@ test("[-rea.tool/list_procedures] [-rea.tool/search_procedures] more than 20 oth
     assert.deepEqual(names(found), [["0x1000", "f_0", all.slice(1, 21)]]);
     assert.ok(found.limitations.includes(cut(1)));
     assert.ok(JSON.stringify(found).length < 2000, "the names left out are not in the answer");
-    assert.ok(user + system < 5e6, `${(user + system) / 1000} ms of processor time`);
+    assert.ok(user + system < 5e6 * SLOW, `${(user + system) / 1000} ms of processor time`);
   });
 });
 

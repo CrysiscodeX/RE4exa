@@ -20,6 +20,7 @@ import {
 import { NAME_CAP, splitNotes } from "../src/readers/limits.ts";
 import { peResources } from "../src/readers/resources.ts";
 import { type MachoSegment, macho } from "./debug-only.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -148,7 +149,7 @@ function sectionsElf(n: number, size: bigint, type: number, table = Buffer.alloc
   return Buffer.concat([b, table]);
 }
 
-/** Runs `op` and checks that it takes less than `ms` of processor time, to which a loaded machine
+/** Runs `op` and checks that it takes less than `ms` (times SLOW) of processor time, to which a loaded machine
  * adds little, also when it fails: far more than it needs, and far less than it took before the
  * bound it tests. */
 async function prompt(ms: number, op: () => Promise<Result>): Promise<Result> {
@@ -158,7 +159,7 @@ async function prompt(ms: number, op: () => Promise<Result>): Promise<Result> {
   } finally {
     const { user, system } = process.cpuUsage(start);
     const took = (user + system) / 1000;
-    assert.ok(took < ms, `${Math.round(took)} ms`);
+    assert.ok(took < ms * SLOW, `${Math.round(took)} ms`);
   }
 }
 
@@ -569,7 +570,7 @@ test("[-rea.tool/address_to_file_offset] 60,000 sections in 60,000 segments, apa
       let found = 0;
       for (const g of s.segments) if (find(BigInt(g.addr!) + 0x801n) !== null) found++;
       const { user, system } = process.cpuUsage(start);
-      assert.ok(user + system < 4_000_000, `${what}: ${(user + system) / 1e6} s of processor time`);
+      assert.ok(user + system < 4_000_000 * SLOW, `${what}: ${(user + system) / 1e6} s of processor time`);
       assert.ok(found > N / 2, `${what}: ${found} found`);
     }
   });

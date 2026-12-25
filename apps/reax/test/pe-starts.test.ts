@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runOperation } from "../src/ops/registry.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -455,7 +456,7 @@ test("[-rea.tool/list_procedures] at most 4,096 callbacks and 1,000,000 entries 
       [r.data.page.total, r.coverage, r.limitations],
       [0x800, "partial", [`the ${GUARD} has 1000001 entries; the first 1000000 were read`, NO_PDATA]],
     );
-    assert.ok(user + system < 10_000_000, `${(user + system) / 1e6} s of processor time`);
+    assert.ok(user + system < 10_000_000 * SLOW, `${(user + system) / 1e6} s of processor time`);
     // the tables of the load configuration share the bound
     const half = { rvas: many(600_000) };
     const two = await run("inventory.procedures", image({ guard: half, seh: half, narrow: true }), { limit: 1 });

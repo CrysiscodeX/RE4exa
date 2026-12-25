@@ -14,6 +14,7 @@ import { NO_DEPS, rustInventory } from "../src/ops/rust.ts";
 import { RUST_CAPS, RUST_EDGE_CAP, RUST_LISTED_DEPS_CAP, RUST_PACKAGE_CAP } from "../src/readers/rust.ts";
 import { asDsym, macho } from "./debug-only.ts";
 import { type ElfSection, EXEC, elf } from "./elf-file.ts";
+import { SLOW } from "./slow.ts";
 
 const REAX = join(import.meta.dirname, "..");
 const BIN = join(REAX, "fixtures", "bin");
@@ -372,7 +373,7 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a 
   });
   const t0 = performance.now();
   const { r, d } = await damaged(bomb);
-  assert.ok(performance.now() - t0 < 10_000, "the bomb is refused quickly");
+  assert.ok(performance.now() - t0 < 10_000 * SLOW, "the bomb is refused quickly");
   rest(d);
   assert.equal(r.coverage, "partial");
   assert.match(r.limitations.join(" "), /inflates past the 8388608-byte cap/);

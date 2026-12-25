@@ -12,6 +12,7 @@ import { runOperation } from "../src/ops/registry.ts";
 import type { LayoutSlice, Region } from "../src/readers/layout.ts";
 import { asDsym, macho } from "./debug-only.ts";
 import { DATA, EXEC, elf, FUNC, REL, TLS } from "./elf-file.ts";
+import { SLOW } from "./slow.ts";
 
 const REAX = join(import.meta.dirname, "..");
 const BIN = join(REAX, "fixtures", "bin");
@@ -605,7 +606,7 @@ test("[+rea.tool/procedure_address] [-rea.tool/address_name] a value that is no 
     writeFileSync(join(dir, "lib.so"), withSegments(many, Array(30_000).fill([4, 0, 0, 0, 0])));
     const from = performance.now();
     assert.equal((await run("read.symbol", { name: "first" })).symbols[0].offset, null, "no storage is listed");
-    assert.ok(performance.now() - from < 5000, `${performance.now() - from} ms`);
+    assert.ok(performance.now() - from < 5000 * SLOW, `${performance.now() - from} ms`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

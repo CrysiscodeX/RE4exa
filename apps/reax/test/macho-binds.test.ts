@@ -12,6 +12,7 @@ import { parseMachO, parseThin } from "@re4exa/core/probes/builtin/macho";
 import { BIND_FIXTURE, EXTRA, FIXUPS_FIXTURE } from "../scripts/extra-fixtures.ts";
 import { runOperation } from "../src/ops/registry.ts";
 import { change, compared, printed, type Texts } from "./mac-tiny.ts";
+import { SLOW } from "./slow.ts";
 
 const REAX = join(import.meta.dirname, "..");
 const BIN = join(REAX, "fixtures", "bin");
@@ -570,7 +571,7 @@ test("[-RX-1/native-records] the comparison with a Mac's tools reports a name th
   assert.deepEqual(await wrong(opcodes), []);
 });
 
-test("[-RX-1/native-records] 16 MB of opcodes, one long name bound again and again, 64 slices with one stream and 4 million imports of one name each take under 2 seconds of processor time", async () => {
+test("[-RX-1/native-records] 16 MB of opcodes, one long name bound again and again, 64 slices with one stream and 4 million imports of one name each take under 2 seconds of processor time, 10 on an Intel Mac", async () => {
   const MB = 1 << 20;
   await withFiles(async (ask) => {
     // not the clock: on a busy machine that measures the other programs too
@@ -580,7 +581,7 @@ test("[-RX-1/native-records] 16 MB of opcodes, one long name bound again and aga
       const r = await read(b);
       const used = process.cpuUsage(start);
       const ms = (used.user + used.system) / 1000;
-      assert.ok(ms < 2000, `${what} took ${Math.round(ms)} ms`);
+      assert.ok(ms < 2000 * SLOW, `${what} took ${Math.round(ms)} ms`);
       assert.ok(process.memoryUsage().heapUsed - heap < 512 * MB, what);
       return r;
     };

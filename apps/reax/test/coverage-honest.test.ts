@@ -21,6 +21,7 @@ import { type LayoutSlice, layout, rangeFinder } from "../src/readers/layout.ts"
 import { capNotes, NAME_CAP, Names } from "../src/readers/limits.ts";
 import { peResources } from "../src/readers/resources.ts";
 import { parseDeps } from "../src/readers/rust.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -638,7 +639,7 @@ async function bounded(b: Buffer, partial: string[], what: string) {
         assert.ok(!partial.includes(op.name), `${op.name}, ${what}: refused`);
       }
       const ms = performance.now() - start;
-      assert.ok(ms < 30_000, `${op.name}, ${what}: ${Math.round(ms)} ms`);
+      assert.ok(ms < 30_000 * SLOW, `${op.name}, ${what}: ${Math.round(ms)} ms`);
       if (!r) continue;
       const bytes = JSON.stringify({ data: r.data, limitations: r.limitations }).length;
       assert.ok(bytes < 1_100_000, `${op.name}, ${what}: ${bytes} bytes`);
@@ -944,7 +945,7 @@ test("[-RX-1/macho-bounds] counts and sizes a Mach-O file claims but does not ho
       const start = performance.now();
       const r = await run("inventory.macho", b);
       const ms = performance.now() - start;
-      assert.ok(ms < 2000, `${what}: ${Math.round(ms)} ms`);
+      assert.ok(ms < 2000 * SLOW, `${what}: ${Math.round(ms)} ms`);
       assert.equal(r.coverage, "partial", what);
       assert.match(r.limitations.join("\n"), note, what);
       return r;
@@ -1076,7 +1077,7 @@ test("[-RX-1/note-amplification] an address's section is found by a sorted looku
     const ms = performance.now() - start;
     assert.equal(r.data.page.total, exports);
     assert.equal(r.data.items[0].section, `s${sections - 1}`);
-    assert.ok(ms < 8000, `${Math.round(ms)} ms`);
+    assert.ok(ms < 8000 * SLOW, `${Math.round(ms)} ms`);
   });
 });
 

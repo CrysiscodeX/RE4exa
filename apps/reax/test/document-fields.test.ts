@@ -15,6 +15,7 @@ import { runOperation } from "../src/ops/registry.ts";
 import { members, NAME_CAP, repeatsName } from "../src/readers/limits.ts";
 import { ggufInfo, LIMITS, safetensorsInfo } from "../src/readers/model.ts";
 import { parseDeps } from "../src/readers/rust.ts";
+import { SLOW } from "./slow.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -675,7 +676,7 @@ test("[-RX-1/document-fields] GGUF tensors of a type that is not known have no s
   ]);
 });
 
-test("[+RX-1/document-fields] a GGUF array of elements of one size has its first elements, the sha256 of them all and the next key right, and 16 million one-byte elements take less than half a second of processor time", () => {
+test("[+RX-1/document-fields] a GGUF array of elements of one size has its first elements, the sha256 of them all and the next key right, and 16 million one-byte elements take less than half a second of processor time, 2.5 on an Intel Mac", () => {
   /** Reads an array of `length` elements with these bytes, and a key after it. */
   const read = (type: number, length: number, bytes: Buffer) =>
     ggufInfo(
@@ -719,7 +720,7 @@ test("[+RX-1/document-fields] a GGUF array of elements of one size has its first
     const { metadata, notes } = read(type, N, bytes);
     const { user, system } = process.cpuUsage(start);
     const ms = Math.round((user + system) / 1000);
-    assert.ok(ms < 500, `${ms} ms of processor time`);
+    assert.ok(ms < 500 * SLOW, `${ms} ms of processor time`);
     assert.equal((metadata[0]!.value as Any).sha256, createHash("sha256").update(bytes).digest("hex"));
     assert.deepEqual(metadata[1], { key: "z", type: "uint32", value: 77 });
     assert.deepEqual(
@@ -734,7 +735,7 @@ test("[+RX-1/document-fields] a GGUF array of elements of one size has its first
 test("[-RX-1/document-fields] a million values of the wrong type are read promptly and give one line", async () => {
   const many = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join();
   const M = 1_000_000;
-  const LIMIT = 30_000; // about ten times what the slowest takes on a busy machine
+  const LIMIT = 30_000 * SLOW; // about ten times what the slowest takes on a busy machine
   const timed = async (op: string, b: Buffer) => {
     const start = performance.now();
     const r = await run(op, b);

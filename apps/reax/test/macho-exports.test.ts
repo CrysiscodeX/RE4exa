@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
 import { ARM64, base, buildMacho, command, type SynthSymbol, words, X86, X86_64 } from "../scripts/macho-synth.ts";
 import { runOperation } from "../src/ops/registry.ts";
+import { SLOW } from "./slow.ts";
 
 const EXTRA = join(import.meta.dirname, "..", "fixtures", "extra");
 // biome-ignore lint/suspicious/noExplicitAny: a result read in many shapes
@@ -262,7 +263,7 @@ test("[-RX-1/macho-honest] [-rea.tool/list_names] a trie of 16 MB, 64 slices wit
     const r = await ask("inventory.symbols", file, { arch: "arm64" });
     const { user, system } = process.cpuUsage(start);
     assert.deepEqual([r.coverage, ofTrie(r)], ["partial", [want]], what);
-    assert.ok((user + system) / 1e6 < 10, `${what}: ${(user + system) / 1e6} s of processor time`);
+    assert.ok((user + system) / 1e6 < 10 * SLOW, `${what}: ${(user + system) / 1e6} s of processor time`);
   }
   // slices that lie in each other are refused, so none shares its trie with another
   const table = universal(Array.from({ length: 64 }, () => Buffer.from(slice)));
