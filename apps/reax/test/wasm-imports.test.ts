@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runOperation } from "../src/ops/registry.ts";
+import { closePm } from "../src/pm/db.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -23,6 +24,7 @@ async function withDir(body: (run: (op: string, b: Buffer, args?: Any) => Promis
       return (await runOperation(op, { path: "m.wasm", ...args }, { workspace: ws, home: join(ws, "home") })) as Result;
     });
   } finally {
+    closePm(join(ws, "home")); // session.index leaves pm.db open, and Windows can't remove an open file
     rmSync(ws, { recursive: true, force: true });
   }
 }
@@ -30,6 +32,8 @@ async function withDir(body: (run: (op: string, b: Buffer, args?: Any) => Promis
 const leb = (v: number): number[] => (v < 0x80 ? [v] : [(v & 0x7f) | 0x80, ...leb(v >>> 7)]);
 const name = (s: string) => [...leb(Buffer.byteLength(s)), ...Buffer.from(s)];
 const list = (items: number[][]) => [...leb(items.length), ...items.flat()];
+/** A section, or a subsection of the name section. */
+const part = (id: number, body: number[]) => [id, ...leb(body.length), ...body];
 /** An import from "env": its name, and its kind and type in hexadecimal. */
 const from = (field: string, type: string) => [...name("env"), ...name(field), ...Buffer.from(type, "hex")];
 /** The same for each type, named i0, i1 and so on. */
@@ -39,7 +43,6 @@ type Export = [name: string, index: number, kind?: number];
 /** A module with this import section and two functions of its own, whose bodies return 1 and 2, with these exports (of
  * functions, or of the kind given) and, if there are any, these names in a name section. */
 function wasm(imports: number[], exports: Export[] = [], names: [number, string][] = []): Buffer {
-  const part = (id: number, body: number[]) => [id, ...leb(body.length), ...body];
   const functions = list(names.map(([i, n]) => [...leb(i), ...name(n)]));
   return Buffer.from([
     ...[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
@@ -334,6 +337,89 @@ test("[-RX-1/wasm-names] a name, an index or a count that runs past its subsecti
         names.map((n) => [n, 1]),
       );
       assert.deepEqual(said, [`section name could not be read to its end: ${why} runs past its table`]);
+    }
+  });
+});
+
+/** This module with a name section for each list of subsections. */
+const withNames = (b: Buffer, ...sections: number[][][]) =>
+  Buffer.concat([b, ...sections.map((x) => Buffer.from(part(0, [...name("name"), ...x.flat()])))]);
+/** A subsection of one entry, as the name section writes them for functions and globals: number 0 has this name. */
+const naming = (id: number, s = "x") => part(id, list([[0, ...name(s)]]));
+const FUNCTIONS = part(1, list(["first", "second"].map((s, i) => [i, ...name(s)])));
+const unlisted = (kinds: string) => `names that only the name section gives to ${kinds} are not listed`;
+
+test("[-RX-1/wasm-names] the names that the name section gives to anything but functions are not listed, and a note beside the complete list says to what", async () => {
+  // it imports a memory and a global, and has a data segment
+  const data = Buffer.from(part(11, [1, 0, 0x41, 0, 0x0b, 1, 0x78]));
+  const base = Buffer.concat([wasm(importing(["020001", "037f00"])), data]);
+  const others = [naming(7, "__stack_pointer"), naming(9, ".rodata")];
+  const b = withNames(base, [part(0, name("module")), FUNCTIONS, ...others]);
+  assert.ok(validate(b));
+  await withDir(async (run) => {
+    const before = await run("inventory.symbols", withNames(base, [FUNCTIONS]));
+    const r = await run("inventory.symbols", b);
+    assert.deepEqual(
+      r.data.items.map((x: Any) => x.name),
+      ["i0", "i1", "first", "second"],
+    );
+    assert.deepEqual(r.data, before.data);
+    const note = unlisted("the module itself, globals, data segments");
+    assert.deepEqual([r.coverage, r.limitations], ["complete", [...before.limitations, note]]);
+    const stored = await run("session.index", b);
+    assert.deepEqual([stored.coverage, stored.limitations], [r.coverage, r.limitations]);
+  });
+});
+
+test("[+RX-1/wasm-names] where the name section names only functions no note says that names are not listed, also when it has empty subsections for other things", async () => {
+  // no bytes, or a count or a length of 0; the last subsection is the end of the file
+  const empty = [part(7, []), FUNCTIONS, part(0, [0]), part(9, [0]), part(200, [0]), part(9, [])];
+  await withDir(async (run) => {
+    for (const subsections of [[FUNCTIONS], empty]) {
+      const b = withNames(wasm(importing([])), subsections);
+      assert.ok(validate(b));
+      const { data, coverage, limitations } = await run("inventory.symbols", b);
+      const names = data.items.map((x: Any) => x.name);
+      assert.deepEqual([names, coverage, limitations.length], [["first", "second"], "complete", 1]);
+      assert.match(limitations[0]!, /^wasm addresses are file offsets/);
+    }
+  });
+});
+
+test("[-RX-1/wasm-names] the note has each kind once, in file order, however many subsections there are, and only those that are whole", async () => {
+  const plain = wasm(importing([]));
+  // every number but 1, over and over
+  const many = Array.from({ length: 100_000 }, (_, i) => naming(i % 255 && (i % 255) + 1));
+  const all =
+    "the module itself, local variables, labels, types, tables, memories, globals, element segments, data segments, fields, tags, other things";
+  const cut = "section name could not be read to its end: ";
+  const linking = Buffer.from(part(0, [...name("linking"), 2, 8, 6, 1, 0, 0, 0, 1, 0x67]));
+  const lost = "the import section could not be read to its end, so it is not known which function a name belongs to: ";
+  const cases: [b: Buffer, kinds: string, unread: string[]][] = [
+    [withNames(plain, [naming(9), naming(7), naming(9)]), "data segments, globals", []],
+    [withNames(plain, [naming(9)], [naming(7), naming(9)]), "data segments, globals", []],
+    [withNames(plain, [naming(12), naming(7), naming(255)]), "other things, globals", []],
+    [withNames(plain, many), all, []],
+    [withNames(plain, [naming(7), [9]]), "globals", [`${cut}a LEB128 number runs past its table`]],
+    [withNames(plain, [naming(7), [9, 2, 1]]), "globals", [`${cut}subsection 9 runs past the section`]],
+    // an export that gives the global the same name, an object file, and a damaged import section
+    [withNames(wasm(importing(["037f00"]), [["x", 0, 3]]), [naming(7)]), "globals", []],
+    [
+      withNames(Buffer.concat([plain, linking]), [naming(7)]),
+      "globals",
+      ["this is an object file: the names in its linking section were not read"],
+    ],
+    [
+      withNames(wasm(importing(["0500"])), [FUNCTIONS, naming(7)]),
+      "globals",
+      [`${CANNOT}unknown import kind 5`, `${lost}2 names of the name section are not listed`],
+    ],
+  ];
+  await withDir(async (run) => {
+    for (const [b, kinds, unread] of cases) {
+      const { coverage, limitations } = await run("inventory.symbols", b);
+      assert.deepEqual([limitations.slice(0, -2), limitations.at(-1)], [unread, unlisted(kinds)]);
+      assert.equal(coverage, unread.length ? "partial" : "complete");
     }
   });
 });

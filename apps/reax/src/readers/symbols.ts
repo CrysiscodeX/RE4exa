@@ -932,6 +932,22 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
 
 // ------------------------------------------------------------------------------------------ wasm
 
+/** What the subsections of a name section give names to, by id. */
+const WASM_NAMED = [
+  "the module itself",
+  "functions",
+  "local variables",
+  "labels",
+  "types",
+  "tables",
+  "memories",
+  "globals",
+  "element segments",
+  "data segments",
+  "fields",
+  "tags",
+];
+
 function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const unread = [...s.notes];
   const symbols: Sym[] = [];
@@ -950,6 +966,8 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   /** Every name each function is exported by, in file order. */
   const exportNames = new Map<number, string[]>();
   const names = new Map<number, string>();
+  /** What else the name section gives names to; those names are not read. */
+  const unlisted = new Set<string>();
   const bodies: { offset: number; size: number }[] = [];
   /** The import section was not read to its end: which number the first function defined here has is not known. */
   let lost = false;
@@ -1053,7 +1071,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
               q += n.n;
               names.set(idx.v, n.s);
             }
-          }
+          } else if (len.v && b[p]) unlisted.add(WASM_NAMED[id] ?? "other things");
           p = subEnd;
         }
       }
@@ -1130,6 +1148,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const notes = [
     `wasm addresses are file offsets of each function's entry in the code section (its size field${llvm}); data symbols have no address`,
   ];
+  if (unlisted.size) notes.push(`names that only the name section gives to ${[...unlisted].join(", ")} are not listed`);
   return { arch: s.arch, symbols, procedures, unread: capNotes([...unread, ...text.notes()]), notes };
 }
 
