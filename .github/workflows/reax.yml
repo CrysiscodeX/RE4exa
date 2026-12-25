@@ -1,6 +1,6 @@
 name: reax
 
-# reax (apps/reax): one test lane per platform, each writing a JUnit report; an aggregation job
+# reax (apps/reax): at least one test lane per platform, each writing a JUnit report; an aggregation job
 # reads every lane's report and computes each ledger row's status (scripts/parity-check.ts). A row
 # is covered only when its positive and negative tests passed on every platform it names, so no
 # single lane can claim it. Only first-party actions, pinned by commit.
@@ -38,7 +38,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        # macos-15 is an Apple silicon Mac, macos-15-intel an Intel one: both are in use, and GitHub
+        # sometimes has none of the first kind to give
+        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -74,6 +76,10 @@ jobs:
           REAX_CORPUS: "1"
           # docs/FIRST-RUN-MAC.md run as written, on a real Mac (test/first-run.test.ts)
           REAX_FIRST_RUN: ${{ runner.os == 'macOS' && '1' || '' }}
+          # reax beside Apple's own tools on that Mac's files (test/mac-system.test.ts)
+          REAX_MAC_SYSTEM: ${{ runner.os == 'macOS' && '1' || '' }}
+          # a report of its own (darwin-intel.xml) beside the other Mac's darwin.xml
+          REAX_LANE_SUFFIX: ${{ matrix.os == 'macos-15-intel' && 'intel' || '' }}
         run: npm run test:lane
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

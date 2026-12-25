@@ -98,6 +98,21 @@ test("[+RX-DOCTOR/checks] the text has a line per check, the command that regist
 });
 
 test(
+  "[-RX-1/cli-envelope] the JSON report escapes DEL and U+009B in a home's path, and says the same",
+  LIMIT,
+  async () => {
+    const t = tempHome();
+    const home = join(t.home, "a\u007fb\u009b2J");
+    const env = { ...childEnv(t), HOME: home, USERPROFILE: home, REAX_HOME: join(home, "reax") };
+    const { stdout } = cli(env, "--json");
+    assert.match(stdout, /a\\u007fb\\u009b2J/);
+    assert.doesNotMatch(stdout.replaceAll("\n", ""), /\p{Cc}/u);
+    assert.deepEqual(JSON.parse(stdout), JSON.parse(JSON.stringify(await doctor(env))));
+    assert.equal(JSON.parse(stdout).clients[0].path, join(home, ".claude.json"));
+  },
+);
+
+test(
   "[-RX-DOCTOR/checks] without a sandbox, or with an LLVM that is too old, doctor says so and is still ok",
   LIMIT,
   async (c) => {

@@ -410,6 +410,13 @@ test("a write operation the local model asks for is refused by reax_op, and the 
   assert.equal(existsSync(BENCH_HOME), false, "the bench run's reax home was not created");
 });
 
+test("reax_op gives the local model an operation's limitations inside the untrusted envelope, and only reax's words after it", async () => {
+  const { transcript } = await localCell({ STUB_OPERATION: "inventory.native" });
+  const said =
+    /\[tool reax_op\] <untrusted-content [^>\n]+>\nlimitations:\n- [\s\S]*?\n<\/untrusted-content [^>\n]+>\n([^\n]*)/;
+  assert.equal(said.exec(transcript)?.[1], "coverage: complete", transcript);
+});
+
 test("search.symbols in a bench run reads the run's own (empty) home, not REAX_HOME, and creates nothing", async () => {
   // REAX_HOME holds an index of the task's file: a run that used it would find the symbols
   const home = mkdtempSync(join(tmpdir(), "reax-home-"));

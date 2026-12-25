@@ -1,7 +1,8 @@
 // The notes and Go answer keys (part of scripts/oracle.ts):
 // - ELF notes from llvm-readobj 18 --notes;
 // - Go build information and functions from Go's own debug/buildinfo and debug/gosym
-//   (scripts/oracle-go, run with the installed Go toolchain).
+//   (scripts/oracle-go, run with the installed Go toolchain), and the address of every function from
+//   the symbol table, by `go tool nm`, which does not read the pclntab.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -169,6 +170,24 @@ export function goKey(path: string): unknown {
   });
   if (r.error || r.status !== 0) throw new Error(`go run scripts/oracle-go ${path}: ${r.error?.message ?? r.stderr}`);
   return JSON.parse(r.stdout);
+}
+
+/** Every function in the symbol table of a Go file, by address, as `go tool nm` lists them (T and t).
+ * The names are made the pclntab's: the linker adds ".abi0" to assembly functions and, in Mach-O, "_"
+ * before a name with no dot. runtime.text and runtime.etext only mark the ends of the code. */
+export function goNmKey(path: string, format: string): { name: string; entry: string }[] {
+  const r = spawnSync("go", ["tool", "nm", "-sort", "address", path], {
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+    env: { ...process.env, GOTOOLCHAIN: "local" },
+  });
+  if (r.error || r.status !== 0) throw new Error(`go tool nm ${path}: ${r.error?.message ?? r.stderr}`);
+  return r.stdout.split("\n").flatMap((line) => {
+    const m = /^\s*([0-9a-f]+) [Tt] (.*)$/.exec(line);
+    if (!m || m[2] === "runtime.text" || m[2] === "runtime.etext") return [];
+    const name = (format === "macho" ? m[2]!.replace(/^_(?=[^.]*$)/, "") : m[2]!).replace(/\.abi0$/, "");
+    return [{ name, entry: `0x${m[1]!}` }];
+  });
 }
 
 export interface PeSecKey {

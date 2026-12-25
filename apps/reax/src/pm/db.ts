@@ -9,7 +9,7 @@
 // - session.index's write takes its lock through withImmediate (D-29): never blocking the event
 //   loop while another process holds the lock, cancellable, the same 5 s budget, then pm_busy.
 // One connection per store per process.
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -74,7 +74,8 @@ export function migrate(db: DatabaseSync, steps: readonly Migration[] = MIGRATIO
     db.exec("COMMIT");
     return latest;
   } catch (e) {
-    db.exec("ROLLBACK");
+    // SQLite has already rolled back after some errors, a full disk for one; a second ROLLBACK would fail and hide them
+    if (db.isTransaction) db.exec("ROLLBACK");
     throw e;
   }
 }
@@ -151,6 +152,19 @@ export async function withImmediate<T>(
   }
 }
 
+/** Whether there is no such file. Only ENOENT and ENOTDIR say so: any other error, such as EACCES for a home that
+ * this user may not enter, is thrown. */
+function absent(file: string): boolean {
+  try {
+    statSync(file);
+    return false;
+  } catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return true;
+    throw e;
+  }
+}
+
 const open = new Map<string, DatabaseSync>();
 
 /** The open pm.db under `home`, created and migrated on first use. With create: false (reads), a
@@ -169,7 +183,7 @@ export function openPm(
   const file = join(home, PM_FILE);
   const have = open.get(file);
   if (have) return have;
-  if (opts.create === false && !existsSync(file)) return null;
+  if (opts.create === false && absent(file)) return null;
   mkdirSync(home, { recursive: true });
   const db = new DatabaseSync(file);
   try {

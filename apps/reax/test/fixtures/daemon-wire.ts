@@ -4,8 +4,9 @@
 // only through its own handle.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { connect, type Socket } from "node:net";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -311,6 +312,30 @@ export async function authed(box: Box): Promise<Raw> {
   const r = await raw.call({ type: "hello", protocol: 1, token: readTokenFile(box) });
   assert.ok(r && r !== "timeout" && r.ok === true, `hello accepted: ${JSON.stringify(r)}`);
   return raw;
+}
+
+/** A daemon of the test's own, for reax's client: it answers the hello, and then the nth request of a connection
+ * with the line that `reply` gives for n. Its endpoint and token files stand in the box's home. Returns its end. */
+export async function stubDaemon(box: Box, reply: (n: number) => string): Promise<() => Promise<void>> {
+  const posix = process.platform !== "win32";
+  const path = posix ? join(box.root, "s.sock") : `\\\\.\\pipe\\reax-stub-${randomUUID()}`;
+  const server = createServer((sock) => {
+    let n = 0;
+    sock.on("error", () => {});
+    sock.on("data", () => {
+      sock.write(`${n === 0 ? JSON.stringify({ type: "hello", ok: true, instance: "stub" }) : reply(n)}\n`);
+      n++;
+    });
+  });
+  await new Promise<void>((done, fail) => {
+    server.once("error", fail);
+    server.listen(path, done);
+  });
+  mkdirSync(runFile(box, ""), { mode: 0o700 });
+  writeFileSync(runFile(box, "daemon.token"), "t".repeat(43), { mode: 0o600 });
+  const endpoint = { transport: posix ? "unix" : "pipe", path, pid: process.pid, instance: "stub", protocol: 1 };
+  writeFileSync(runFile(box, "endpoint.json"), JSON.stringify(endpoint), { mode: 0o600 });
+  return () => new Promise((done) => server.close(() => done()));
 }
 
 /** One authenticated call on a fresh connection. */

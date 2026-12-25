@@ -16,6 +16,8 @@ const r = spawnSync(
   process.execPath,
   [
     "--test",
+    // for each test that sets no limit of its own, as in `npm test`
+    "--test-timeout=300000",
     "--test-concurrency=1",
     "--disable-warning=ExperimentalWarning",
     "--test-reporter=spec",

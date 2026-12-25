@@ -1,19 +1,37 @@
 // The symbols of a native binary, and its procedures (function starts and sizes), from the file's
 // own tables:
 // - ELF: .symtab and .dynsym (with GNU symbol versions), and .eh_frame FDEs, which give function
-//   ranges even in a stripped binary;
+//   ranges even in a stripped binary; an object file (.o, .ko) only by its symbols, each at an
+//   offset in its own section;
 // - PE: the export directory, the import directory (each function's import-table slot) and, on
-//   x64, .pdata, whose RUNTIME_FUNCTION entries give every non-leaf function's exact range;
-// - Mach-O: the LC_SYMTAB nlist entries (debugger stabs skipped, as nm does), the library of each
+//   x64, .pdata, whose RUNTIME_FUNCTION entries give every non-leaf function's exact range; an
+//   entry whose unwind data is chained to another's is a part of that other function;
+// - Mach-O: the LC_SYMTAB nlist entries (debugger stabs only counted), the library of each
 //   undefined symbol (two-level namespace), and LC_FUNCTION_STARTS;
 // - WebAssembly: imports, exports, the "name" section and the code section's function bodies.
-// Checked against llvm-nm, llvm-readobj and llvm-dwarfdump (bench/oracle/symbols.json).
-import { fatSlices, type LayoutSlice, layout, rangeFinder, rvaToOffset } from "./layout.ts";
+// Checked against llvm-nm, llvm-readobj and llvm-dwarfdump (bench/oracle/symbols.json), and for
+// object files against GNU readelf (bench/oracle/functions.json).
+import { type NativeList, Unread } from "@re4exa/core/probes/builtin/elf";
+import { ehFrame, onlyEndMarker } from "./eh-frame.ts";
+import {
+  fatSlices,
+  type LayoutSlice,
+  layout,
+  notMacho,
+  pastEnd,
+  type Region,
+  rangeFinder,
+  rvaToOffset,
+  sectionFinder,
+} from "./layout.ts";
 import { capNotes, Names, quote } from "./limits.ts";
+import { nlist } from "./nlist.ts";
+import { elfTables, goTable, goTableOfPe, withoutStarts } from "./unread.ts";
 
 export interface Sym {
   name: string;
-  /** Hex address (wasm: the function body's file offset), or null when undefined. */
+  /** Hex address (wasm: the function body's file offset); null when undefined, common (not placed yet) or
+   * indirect (isIndirect). */
   addr: string | null;
   /** Bytes, where the format records a size. */
   size: number | null;
@@ -23,21 +41,29 @@ export interface Sym {
   section: string | null;
   /** Where it was read: symtab, dynsym, nlist, export, import, wasm-name. */
   source: string;
-  /** ELF: the symbol version (GLIBC_2.2.5); hidden marks a non-default version (name@VER). */
+  /** ELF: the symbol version (GLIBC_2.2.5); hidden marks a version that is not the default one this
+   * file defines (name@VER): another file's, for a defined symbol, or one marked so. */
   version: string | null;
   versionHidden: boolean;
   /** PE import: its DLL. Mach-O undefined: the dylib that provides it. */
   library: string | null;
 }
 
+/** True for a Mach-O symbol that is another name for a symbol (N_INDR): the file defines it and gives it no address. */
+export const isIndirect = (x: Pick<Sym, "addr" | "defined" | "section" | "source">) =>
+  x.source === "nlist" && x.defined && x.addr === null && x.section !== "*COM*";
+
 export interface Procedure {
   addr: string;
-  /** Bytes, where known; from the symbol, the unwind entry, or the distance to the next start. */
+  /** Bytes; from the symbol or the unwind entry, or, where a table that lists starts was read whole, the
+   * distance to the next start or global symbol without a type. Null when it is not known. */
   size: number | null;
   name: string | null;
   /** Every table that names this start: symtab, dynsym, eh_frame, pdata, export, nlist, function-starts, wasm-code. */
   sources: string[];
   section: string | null;
+  /** PE: the ranges of its code that lie apart from it, in address order; absent when none do. */
+  parts?: { addr: string; size: number }[];
 }
 
 export interface SymbolSlice {
@@ -47,15 +73,24 @@ export interface SymbolSlice {
   /** What the file declares and this reader did not read, or could not read whole. The one rule for
    * coverage: anything here makes a result over the slice partial. */
   unread: string[];
-  /** PE: the part of `unread` that concerns imports and exports. */
+  /** PE: the part of `unread` that concerns imports and exports, and the lists it is about (links: imports too). */
   linkage?: string[];
+  incomplete?: NativeList[];
   /** Facts about the file or the values (stripped, what an address means). Coverage stays complete. */
   notes: string[];
+  /** Only for an ELF object file, whose addresses are offsets in a section, so that one address in
+   * two sections is two places: the section of each of `symbols` and `procedures`, in their order
+   * (null for one in no section: undefined, absolute, common). */
+  places?: { symbols: (Region | null)[]; procedures: (Region | null)[] };
+  /** Only for an ELF file for ARM, AArch64 or RISC-V: the names of its mapping symbols, which are of kind "other"
+   * and mark where code or data starts. They name nothing. */
+  mapping?: RegExp;
 }
 
 const hex = (v: bigint | number) => `0x${v.toString(16)}`;
+const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
 
-class R {
+export class R {
   readonly b: Uint8Array;
   readonly dv: DataView;
   readonly le: boolean;
@@ -101,10 +136,24 @@ function uleb(b: Uint8Array, o: number, end = b.length): { v: number; n: number 
   throw new Error("a LEB128 number runs past its table");
 }
 
-/** Procedures from several tables, one per start address, sizes from the most direct source. */
+/** A start that one table gives. */
+interface Entry {
+  addr: bigint;
+  size: number | null;
+  name: string | null;
+  source: string;
+  section?: string | null;
+  parts?: Procedure["parts"];
+}
+
+/** Procedures from several tables, one per start address, sizes from the most direct source. With
+ * `everyStart`, when a table that lists starts was read whole, one without a size runs to the next, or
+ * to the next of `labels`: the addresses in code, in order, that a symbol names without saying what it is. */
 function mergeProcedures(
-  entries: { addr: bigint; size: number | null; name: string | null; source: string; section?: string | null }[],
+  entries: Entry[],
   sectionOf: (a: bigint) => { name: string; end: bigint } | null,
+  everyStart: boolean,
+  labels: readonly bigint[] = [],
 ): Procedure[] {
   const by = new Map<bigint, Procedure & { _a: bigint }>();
   for (const e of entries) {
@@ -117,31 +166,33 @@ function mergeProcedures(
         name: e.name,
         sources: [e.source],
         section: e.section ?? sectionOf(e.addr)?.name ?? null,
+        ...(e.parts ? { parts: e.parts } : {}),
       });
       continue;
     }
+    if (e.parts && !p.parts) p.parts = e.parts;
     if (!p.sources.includes(e.source)) p.sources.push(e.source);
     if (p.name === null && e.name) p.name = e.name;
     if ((p.size === null || p.size === 0) && e.size) p.size = e.size;
   }
-  const sorted = [...by.values()].sort((a, b) => (a._a < b._a ? -1 : a._a > b._a ? 1 : 0));
-  // a start with no recorded size runs to the next start or to the end of its section
+  const sorted = [...by.values()].sort((a, b) => ascending(a._a, b._a));
+  // a start with no recorded size runs to the next start or label, or to the end of its section
+  let k = 0;
   for (let i = 0; i < sorted.length; i++) {
     const p = sorted[i]!;
+    while (k < labels.length && labels[k]! <= p._a) k++;
     if (p.size !== null && p.size > 0) continue;
+    if (!everyStart) {
+      p.size = null;
+      continue;
+    }
     const sec = sectionOf(p._a);
-    const next = sorted[i + 1]?._a;
+    let next = sorted[i + 1]?._a;
+    if (sec && k < labels.length && (next === undefined || labels[k]! < next)) next = labels[k]!;
     const end = sec ? (next !== undefined && next < sec.end ? next : sec.end) : next;
     if (end !== undefined && end > p._a) p.size = Number(end - p._a);
   }
   return sorted.map(({ _a, ...p }) => p);
-}
-
-function sectionFinder(s: LayoutSlice) {
-  const secs = s.sections
-    .filter((x) => x.addr !== null && x.size > 0)
-    .map((x) => ({ name: x.name, start: BigInt(x.addr!), end: BigInt(x.addr!) + BigInt(x.size) }));
-  return rangeFinder<bigint, (typeof secs)[number]>(secs);
 }
 
 // ------------------------------------------------------------------------------------------- ELF
@@ -155,7 +206,19 @@ const ELF_KIND: Record<number, Sym["kind"]> = {
   10: "function",
 };
 
-interface ElfSec {
+/** e_machine of ARM. Bit 0 of a function symbol's value there is no part of the address: it says that the function
+ * is Thumb code (ELF for the Arm Architecture). */
+const EM_ARM = 40;
+
+/** The names of the mapping symbols, by e_machine (ELF for the Arm Architecture and for the Arm 64-bit Architecture,
+ * RISC-V ELF psABI). Whatever follows a dot only makes a name unique; RISC-V's $x may give the instruction set. */
+const MAPPING: Record<number, RegExp> = {
+  [EM_ARM]: /^\$[adt](\.|$)/,
+  183: /^\$[dx](\.|$)/,
+  243: /^\$(d|x(rv[^.]*)?)(\.|$)/,
+};
+
+export interface ElfSec {
   name: string;
   type: number;
   addr: bigint;
@@ -187,12 +250,16 @@ function elfSections(r: R, is64: boolean, s: LayoutSlice): ElfSec[] {
 /** Most records read from the version tables, whose links can point at each other. */
 const VERSION_CAP = 100_000;
 
-/** GNU symbol versions for .dynsym: the [name, hidden] of a symbol index, null when it has none, or
- * undefined when it names a version that could not be read. */
-function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | null | undefined {
+/** GNU symbol versions for .dynsym: the name of a symbol index's version, whether it is marked
+ * hidden and whether this file defines it; null when it has none, or undefined when it names a
+ * version that could not be read. */
+function elfVersions(
+  r: R,
+  secs: ElfSec[],
+): (i: number) => { name: string; hidden: boolean; own: boolean } | null | undefined {
   const versym = secs.find((s) => s.type === 0x6fffffff);
   if (!versym) return () => null;
-  const names = new Map<number, string>();
+  const names = new Map<number, { name: string; own: boolean }>();
   let room = VERSION_CAP;
   for (const s of secs) {
     const strtab = secs[s.link];
@@ -204,7 +271,7 @@ function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | n
         const cnt = r.u16(o + 2);
         let a = o + r.u32(o + 8);
         for (let k = 0; k < cnt && r.ok(a, 16) && room-- > 0; k++) {
-          names.set(r.u16(a + 6) & 0x7fff, str(r.u32(a + 8)));
+          names.set(r.u16(a + 6) & 0x7fff, { name: str(r.u32(a + 8)), own: false });
           const next = r.u32(a + 12);
           if (!next) break;
           a += next;
@@ -219,7 +286,7 @@ function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | n
         const flags = r.u16(o + 2);
         const ndx = r.u16(o + 4);
         const aux = o + r.u32(o + 12);
-        if (r.ok(aux, 8) && (flags & 1) === 0) names.set(ndx & 0x7fff, str(r.u32(aux)));
+        if (r.ok(aux, 8) && (flags & 1) === 0) names.set(ndx & 0x7fff, { name: str(r.u32(aux)), own: true });
         const next = r.u32(o + 16);
         if (!next) break;
         o += next;
@@ -232,10 +299,15 @@ function elfVersions(r: R, secs: ElfSec[]): (i: number) => [string, boolean] | n
     const v = r.u16(o);
     const idx = v & 0x7fff; // 0 and 1 are the reserved local and global versions: no name
     if (idx < 2) return null;
-    const name = names.get(idx);
-    return name === undefined ? undefined : [name, (v & 0x8000) !== 0];
+    const found = names.get(idx);
+    return found && { ...found, hidden: (v & 0x8000) !== 0 };
   };
 }
+
+/** e_type of an object file, which the linker has not placed: every section starts at address 0. */
+const ET_REL = 1;
+/** A symbol's section number when the real one does not fit its 16 bits: SHT_SYMTAB_SHNDX has it. */
+const SHN_XINDEX = 0xffff;
 
 function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const is64 = b[4] === 2;
@@ -243,6 +315,21 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const unread = [...s.notes];
   const notes: string[] = [];
   const secs = elfSections(r, is64, s);
+  const places: SymbolSlice["places"] = r.u16(16) === ET_REL ? { symbols: [], procedures: [] } : undefined;
+  const machine = r.u16(18);
+  const mapping = MAPPING[machine];
+  /** The table of section numbers that belongs to a symbol table. */
+  const wide = new Map(secs.filter((x) => x.type === 18).map((x) => [secs[x.link], x]));
+  /** An object file's functions, by section (null: absolute). */
+  const inPlace = new Map<Region | null, Entry[]>();
+  /** The addresses, by section, of the global symbols in code that have no type. Assembler code may leave a function's
+   * type out, so the function before one ends there; a local one is a label inside a function. */
+  const labels = new Map<Region, bigint[]>();
+  let noSection = 0;
+  let outside = 0;
+  // a function without a size is taken to run to the next one or to a label where a whole .symtab or a
+  // whole unwind table was read; dynamic symbols alone do not name the functions between them
+  let everyStart = false;
   const versionOf = elfVersions(r, secs);
   // tables that do not overlap hold no more entries than the file has room for
   let room = Math.floor(b.length / (is64 ? 24 : 16));
@@ -258,7 +345,8 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
     const count = Math.floor(tab.size / tab.entsize);
     let noName = 0;
     let noVersion = 0;
-    for (let i = 1; i < count; i++) {
+    let i = 1;
+    for (; i < count; i++) {
       const o = tab.offset + i * tab.entsize;
       if (!r.ok(o, ent)) {
         unread.push(`${table} is cut after ${i} of ${count} entries`);
@@ -268,17 +356,25 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       const nameOff = r.u32(o);
       const info = is64 ? r.u8(o + 4) : r.u8(o + 12);
       const shndx = is64 ? r.u16(o + 6) : r.u16(o + 14);
-      const value = is64 ? r.u64(o + 8) : BigInt(r.u32(o + 4));
-      const size = is64 ? Number(r.u64(o + 16)) : r.u32(o + 8);
       const type = info & 0xf;
+      const raw = is64 ? r.u64(o + 8) : BigInt(r.u32(o + 4));
+      const value = machine === EM_ARM && ELF_KIND[type] === "function" ? raw & ~1n : raw;
+      const size = is64 ? Number(r.u64(o + 16)) : r.u32(o + 8);
       const bind = info >> 4;
       const defined = shndx !== 0;
+      let place: Region | null = null;
+      if (places && defined && shndx !== 0xfff1 && shndx !== 0xfff2) {
+        const x = shndx === SHN_XINDEX ? wide.get(tab) : undefined;
+        const at = x && i * 4 + 4 <= x.size && r.ok(x.offset + i * 4, 4) ? r.u32(x.offset + i * 4) : 0;
+        place = s.sections[at || (shndx < 0xff00 ? shndx : -1)] ?? null;
+        if (!place) noSection++;
+      }
       const v = tab.type === 11 ? versionOf(i) : null;
       if (v === undefined) noVersion++;
       if (nameOff !== 0 && (nameOff >= strtab.size || !r.ok(strtab.offset + nameOff, 1))) noName++;
-      symbols.push({
+      const sym: Sym = {
         name: nameOff < strtab.size ? r.cstr(strtab.offset + nameOff, strtab.offset + strtab.size) : "",
-        addr: defined ? hex(value) : null,
+        addr: defined && shndx !== 0xfff2 ? hex(value) : null, // a common symbol's value is its alignment
         size: defined ? size : null,
         kind: ELF_KIND[type] ?? "other",
         bind: bind === 0 ? "local" : bind === 2 ? "weak" : "global",
@@ -288,15 +384,34 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
             ? "*ABS*"
             : shndx === 0xfff2
               ? "*COM*"
-              : shndx > 0 && shndx < 0xff00
-                ? (secs[shndx]?.name ?? null)
-                : null,
+              : place
+                ? place.name
+                : shndx > 0 && shndx < 0xff00
+                  ? (secs[shndx]?.name ?? null)
+                  : null,
         source: tab.type === 2 ? "symtab" : "dynsym",
-        version: v?.[0] ?? null,
-        versionHidden: v?.[1] ?? false,
+        version: v?.name ?? null,
+        // a defined symbol with another file's version is its copy here (a copy relocation)
+        versionHidden: v ? v.hidden || (defined && !v.own) : false,
         library: null,
-      });
+      };
+      symbols.push(sym);
+      const code = places ? place : shndx < 0xff00 ? s.sections[shndx] : undefined;
+      if (defined && type === 0 && bind !== 0 && sym.name !== "" && code && (code.flags & 4) !== 0) {
+        const at = labels.get(code);
+        if (at) at.push(value);
+        else labels.set(code, [value]);
+      }
+      if (!places) continue;
+      places.symbols.push(place);
+      if (sym.kind !== "function" || !(place || shndx === 0xfff1)) continue;
+      if (place && Number(value) + size > place.size) outside++;
+      const entry = { addr: value, size, name: sym.name, source: sym.source, section: sym.section };
+      const entries = inPlace.get(place);
+      if (entries) entries.push(entry);
+      else inPlace.set(place, [entry]);
     }
+    if (tab.type === 2 && count > 1 && i === count) everyStart = true;
     if (noVersion) unread.push(`${noVersion} symbol versions of ${table} could not be read`);
     if (noName) unread.push(`${noName} names of ${table} lie outside its string table or the file`);
   }
@@ -305,125 +420,85 @@ function elfSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   for (const x of secs)
     if (x.type === 8 && x.size > 0 && [".symtab", ".dynsym", ".eh_frame"].includes(x.name))
       unread.push(`${x.name} has no bytes in this file`);
-  if (!s.notes.length && !secs.some((x) => x.type === 2 || x.name === ".symtab"))
-    notes.push("no .symtab (stripped): only dynamic symbols and unwind ranges");
-  const procs: Parameters<typeof mergeProcedures>[0] = symbols
-    .filter((x) => x.kind === "function" && x.defined && x.addr !== null && x.addr !== "0x0")
-    .map((x) => ({ addr: BigInt(x.addr!), size: x.size, name: x.name, source: x.source, section: x.section }));
+  const stripped = !s.notes.length && !secs.some((x) => x.type === 2 || x.name === ".symtab");
+  if (stripped)
+    notes.push(
+      places
+        ? "no .symtab (stripped): nothing else in an object file names its functions"
+        : "no .symtab (stripped): only dynamic symbols and unwind ranges",
+    );
+  if (stripped) unread.push(...elfTables(s, machine === EM_ARM));
   const eh = secs.find((x) => x.name === ".eh_frame" && x.type !== 8);
-  if (eh) {
-    try {
-      const { fdes, bad } = ehFrame(r, eh, is64);
-      for (const f of fdes) procs.push({ addr: f.start, size: f.size, name: null, source: "eh_frame" });
-      if (bad) unread.push(`${bad} entries of .eh_frame give a range outside the address space and were not read`);
-    } catch (e) {
-      unread.push(`.eh_frame could not be read to its end: ${(e as Error).message}`);
-    }
+  if (places) {
+    notes.push("this is an object file: an address is an offset in the symbol's section");
+    if (secs.some((x) => x.name === ".eh_frame" && x.type !== 8 && x.size > 0 && !onlyEndMarker(r, x)))
+      unread.push(
+        "this is an object file: its unwind table (.eh_frame) needs the linker's relocations and was not read",
+      );
+    if (noSection)
+      unread.push(
+        `${noSection} symbols are in a section whose number could not be found; the functions among them are not listed as procedures`,
+      );
+    if (outside) unread.push(`${outside} functions have a range that runs past the end of their section`);
+    const cut = pastEnd(s.sections, b.length);
+    if (cut) unread.push(`${cut} sections run past the end of the file; what they hold could not be read`);
+    // a start is one procedure in each section that has it; the sections in their order
+    const procedures: Procedure[] = [];
+    for (const [place, entries] of [...inPlace].sort(([x], [y]) => (x?.index ?? 0) - (y?.index ?? 0)))
+      for (const p of mergeProcedures(
+        entries,
+        () => place && { name: place.name, end: BigInt(place.size) },
+        everyStart,
+        ((place && labels.get(place)) ?? []).sort(ascending),
+      )) {
+        procedures.push(p);
+        places.procedures.push(place);
+      }
+    return {
+      arch: s.arch,
+      symbols,
+      procedures,
+      unread: capNotes([...unread, ...r.names.notes()]),
+      notes,
+      places,
+      mapping,
+    };
   }
+  const sectionOf = sectionFinder(s);
+  // a function is in the section at its address: in a Go program that uses C its symbol may name .tbss
+  const inSection = (x: Sym) => (x.section === "*ABS*" ? null : sectionOf(BigInt(x.addr!))?.name) ?? x.section;
+  // a function at 0 has no place in the file, unless a loaded section holds that address, as in firmware
+  const atZero = sectionOf(0n) !== null;
+  const procs: Entry[] = symbols
+    .filter((x) => x.kind === "function" && x.defined && x.addr !== null && (atZero || x.addr !== "0x0"))
+    .map((x) => ({ addr: BigInt(x.addr!), size: x.size, name: x.name, source: x.source, section: inSection(x) }));
+  if (stripped) unread.push(...goTable(b, s, 0));
+  if (eh) {
+    const { fdes, bad, lost, stopped } = ehFrame(r, eh, is64);
+    for (const f of fdes) procs.push({ addr: f.start, size: f.size, name: null, source: "eh_frame" });
+    if (fdes.length && !bad && !lost && stopped === null) everyStart = true;
+    if (bad) unread.push(`${bad} entries of .eh_frame give a range outside the address space and were not read`);
+    if (lost)
+      unread.push(
+        `${lost} entries of .eh_frame are cut short, or name no CIE that could be read (it says how their addresses are written), and were not read`,
+      );
+    if (stopped !== null) unread.push(`.eh_frame could not be read to its end: ${stopped}`);
+  }
+  const inOwn = [...labels].flatMap(([x, at]) => at.filter((a) => sectionOf(a)?.name === x.name));
+  const procedures = mergeProcedures(procs, sectionOf, everyStart, inOwn.sort(ascending));
+  const unsized = procedures.filter((p) => p.size === null).length;
+  if (unsized && !everyStart)
+    notes.push(
+      `the file records no size for ${unsized} functions, and nothing read whole in it lists every function start, so their sizes are not known`,
+    );
   return {
     arch: s.arch,
     symbols,
-    procedures: mergeProcedures(procs, sectionFinder(s)),
+    procedures,
     unread: capNotes([...unread, ...r.names.notes()]),
     notes,
+    mapping,
   };
-}
-
-/** Each FDE's [start, size) in .eh_frame (the pointer encodings its CIE names), and how many give a
- * range that no address space of the file's width holds. */
-function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; size: number }[]; bad: number } {
-  const limit = 1n << (is64 ? 64n : 32n);
-  let bad = 0;
-  const out: { start: bigint; size: number }[] = [];
-  const cieEnc = new Map<number, number>();
-  const end = sec.offset + sec.size;
-  let o = sec.offset;
-  const ptr = (p: number, enc: number): { v: bigint; n: number } => {
-    const fmt = enc & 0x0f;
-    let v: bigint;
-    let n: number;
-    switch (fmt) {
-      case 0x00:
-        v = is64 ? r.u64(p) : BigInt(r.u32(p));
-        n = is64 ? 8 : 4;
-        break;
-      case 0x02:
-        v = BigInt(r.u16(p));
-        n = 2;
-        break;
-      case 0x03:
-        v = BigInt(r.u32(p));
-        n = 4;
-        break;
-      case 0x04:
-        v = r.u64(p);
-        n = 8;
-        break;
-      case 0x0a:
-        v = BigInt(r.dv.getInt16(p, r.le));
-        n = 2;
-        break;
-      case 0x0b:
-        v = BigInt(r.i32(p));
-        n = 4;
-        break;
-      case 0x0c:
-        v = r.dv.getBigInt64(p, r.le);
-        n = 8;
-        break;
-      default:
-        throw new Error(`pointer encoding 0x${enc.toString(16)} is not read yet`);
-    }
-    // pc-relative: from the address of the field itself
-    if ((enc & 0x70) === 0x10) v += sec.addr + BigInt(p - sec.offset);
-    return { v, n };
-  };
-  while (o + 4 <= end) {
-    let len = r.u32(o);
-    if (len === 0) break; // terminator
-    let hdr = 4;
-    if (len === 0xffffffff) {
-      len = Number(r.u64(o + 4));
-      hdr = 12;
-    }
-    const body = o + hdr;
-    const next = body + len;
-    if (next > end) throw new Error("an entry runs past the section");
-    const id = r.u32(body);
-    if (id === 0) {
-      // CIE: version, augmentation string, code/data alignment, return register, augmentation data
-      let p = body + 5;
-      const aug = r.cstr(p, next);
-      p += aug.length + 1;
-      p += uleb(r.b, p).n; // code alignment
-      p += uleb(r.b, p).n; // data alignment (sleb; length is what matters)
-      p += r.u8(body + 4) === 1 ? 1 : uleb(r.b, p).n; // return address register
-      let enc = 0x00;
-      if (aug.startsWith("z")) {
-        p += uleb(r.b, p).n;
-        for (const c of aug.slice(1)) {
-          if (c === "R") enc = r.u8(p++);
-          else if (c === "P") {
-            const penc = r.u8(p++);
-            p += ptr(p, penc & 0x0f).n;
-          } else if (c === "L") p++;
-          else if (c === "S" || c === "B") {
-            // no data
-          } else break;
-        }
-      }
-      cieEnc.set(o, enc);
-    } else {
-      const cie = body - id;
-      const enc = cieEnc.get(cie) ?? 0x00;
-      const start = ptr(body + 4, enc);
-      const range = ptr(body + 4 + start.n, enc & 0x0f);
-      if (start.v < 0n || range.v < 0n || start.v + range.v > limit) bad++;
-      else out.push({ start: start.v, size: Number(range.v) });
-    }
-    o = next;
-  }
-  return { fdes: out, bad };
 }
 
 // -------------------------------------------------------------------------------------------- PE
@@ -432,10 +507,15 @@ function ehFrame(r: R, sec: ElfSec, is64: boolean): { fdes: { start: bigint; siz
 const TABLE_CAP = 1_000_000;
 /** Most DLLs read from each import directory. */
 const DLL_CAP = 4096;
+/** Most levels, from a part to the part it continues, that are followed to a function. */
+const CHAIN_CAP = 32;
+/** Most parts given for one function. */
+const PART_CAP = 1000;
 
 function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const r = new R(b, true);
-  const unread = [...s.notes];
+  const read = new Unread(s.notes);
+  const unread = read.notes;
   const pe = r.u32(0x3c);
   const opt = pe + 24;
   const plus = r.u16(opt) === 0x20b;
@@ -457,28 +537,27 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
   const off = rvaToOffset(s);
   const sectionAt = rangeFinder(secs.map((x) => ({ ...x, start: x.rva, end: x.rva + x.size })));
   const symbols: Sym[] = [];
-  const procs: Parameters<typeof mergeProcedures>[0] = [];
-  /** A name at an RVA, "" when the RVA maps to no bytes in the file (counted, then reported). */
-  let noName = 0;
-  const nameAt = (rva: number, skip = 0): string => {
+  const procs: Entry[] = [];
+  const nowhere = "to no section's bytes in the file";
+  /** A name of a list, at an RVA; "" when the RVA maps to no bytes in the file (counted, then reported). */
+  const lost: NativeList[] = [];
+  const nameAt = (list: NativeList, rva: number, skip = 0): string => {
     const o = off(rva);
     if (o !== null && r.ok(o + skip, 1)) return r.cstr(o + skip);
-    noName++;
+    lost.push(list);
     return "";
   };
   /** The file offset of a declared directory whose first `need` bytes are in the file, else null. */
-  const start = (d: { rva: number; size: number }, what: string, need: number): number | null => {
+  const start = (d: ReturnType<typeof dir>, what: string, need: number, ...list: NativeList[]): number | null => {
     if (!d.rva && !d.size) return null; // not declared
     const o = d.rva ? off(d.rva) : null;
     if (o !== null && r.ok(o, need)) return o;
-    unread.push(
-      `the ${what} (${d.size} bytes at RVA ${hex(d.rva)}) maps to no section's bytes in the file and could not be read`,
-    );
+    read.add(`the ${what} (${d.size} bytes at RVA ${hex(d.rva)}) maps ${nowhere} and could not be read`, ...list);
     return null;
   };
   // exports
   const ex = dir(0);
-  const eo = start(ex, "export directory", 40);
+  const eo = start(ex, "export directory", 40, "exports");
   if (eo !== null) {
     const ordBase = r.u32(eo + 16);
     const nfun = r.u32(eo + 20);
@@ -491,10 +570,10 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
     if (names !== null && ords !== null)
       for (; i < Math.min(nnames, TABLE_CAP); i++) {
         if (!r.ok(names + i * 4, 4) || !r.ok(ords + i * 2, 2)) break;
-        const name = nameAt(r.u32(names + i * 4));
+        const name = nameAt("exports", r.u32(names + i * 4));
         if (name) named.set(r.u16(ords + i * 2), name);
       }
-    if (i < nnames) unread.push(`${nnames - i} of ${nnames} export names could not be read`);
+    if (i < nnames) read.add(`${nnames - i} of ${nnames} export names could not be read`, "exports");
     i = 0;
     if (funs !== null)
       for (; i < Math.min(nfun, TABLE_CAP); i++) {
@@ -515,12 +594,12 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
           source: "export",
           version: null,
           versionHidden: false,
-          library: forwarded ? nameAt(rva) || null : null,
+          library: forwarded ? nameAt("exports", rva) || null : null,
         });
         if (!forwarded && isCode)
           procs.push({ addr: base + BigInt(rva), size: null, name: named.get(i) ?? null, source: "export" });
       }
-    if (i < nfun) unread.push(`${nfun - i} of ${nfun} exports could not be read`);
+    if (i < nfun) read.add(`${nfun - i} of ${nfun} exports could not be read`, "exports");
   }
   // imports: the functions each DLL's name table lists. The cap is on entries over every table, so
   // descriptors that share one table cannot multiply the work.
@@ -537,7 +616,7 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       if (room-- <= 0) return false;
       const byOrdinal = plus ? (e & (1n << 63n)) !== 0n : (e & 0x80000000n) !== 0n;
       symbols.push({
-        name: byOrdinal ? `#${Number(e & 0xffffn)}` : nameAt(rvaOf(Number(e & 0x7fffffffn)), 2),
+        name: byOrdinal ? `#${Number(e & 0xffffn)}` : nameAt("imports", rvaOf(Number(e & 0x7fffffffn)), 2),
         addr: null,
         size: null,
         kind: "function",
@@ -561,36 +640,39 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
       const ok = r.ok(o, step) && d < DLL_CAP ? one(o) : undefined;
       if (ok === null) break;
       if (ok === undefined) {
-        unread.push(`the ${what} was read for ${d} DLLs; what follows could not be`);
+        read.add(`the ${what} was read for ${d} DLLs; what follows could not be`, "links");
         break;
       }
       if (!ok) cut++;
     }
-    if (cut) unread.push(`the ${what}: the functions of ${cut} DLLs could not all be read`);
+    if (cut) read.add(`the ${what}: the functions of ${cut} DLLs could not all be read`, "imports");
   };
-  descriptors(start(dir(1), "import directory", 20), 20, "import directory", (o) => {
+  descriptors(start(dir(1), "import directory", 20, "links"), 20, "import directory", (o) => {
     const ilt = r.u32(o);
     const nameRva = r.u32(o + 12);
     const iat = r.u32(o + 16);
     if (!ilt && !nameRva && !iat) return null;
-    return functions(ilt || iat, nameAt(nameRva), "import", (x) => x);
+    return functions(ilt || iat, nameAt("links", nameRva), "import", (x) => x);
   });
   // delay-load imports: 32-byte descriptors; their name table has the same entries as the above
-  descriptors(start(dir(13), "delay-load import directory", 32), 32, "delay-load import directory", (o) => {
+  descriptors(start(dir(13), "delay-load import directory", 32, "links"), 32, "delay-load import directory", (o) => {
     const attrs = r.u32(o);
     const nameRva = r.u32(o + 4);
     const intRva = r.u32(o + 16);
     if (!nameRva && !intRva) return null;
-    // version 1 descriptors hold RVAs (attribute bit 0); older ones hold addresses
-    const rvaOf = (x: number) => (attrs & 1 ? x : Number(BigInt(x) - base));
-    return functions(rvaOf(intRva), nameAt(rvaOf(nameRva)), "delay-import", rvaOf);
+    // RVAs with attribute bit 0, and in an image whose addresses do not fit these 32-bit fields; addresses otherwise
+    const rvaOf = (x: number) => (attrs & 1 || base >= 1n << 32n ? x : Number(BigInt(x) - base));
+    return functions(rvaOf(intRva), nameAt("links", rvaOf(nameRva)), "delay-import", rvaOf);
   });
-  if (noName) unread.push(`${noName} import or export names map to no section's bytes in the file`);
+  if (lost.length) read.add(`${lost.length} import or export names map ${nowhere}`, ...new Set(lost));
   const linkage = capNotes([...unread, ...r.names.notes()]);
   // .pdata (x64: 12-byte RUNTIME_FUNCTION entries)
   const pd = dir(3);
+  const notes: string[] = [];
   if (pd.size && machine !== 0x8664)
-    unread.push(`.pdata for machine ${hex(machine)} is not read yet; only exports give procedures`);
+    unread.push(
+      `.pdata for machine ${hex(machine)} is not read yet; only exports give procedures, and their sizes are not known`,
+    );
   else if (pd.size) {
     const po = start(pd, "x64 .pdata directory", 0);
     // start() is non-null only when a section holds file bytes at pd.rva, so sec exists
@@ -603,6 +685,16 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
         unread.push(
           `the x64 .pdata directory (${listed} entries) runs past its section's bytes in the file; ${n} entries read, the rest could not be`,
         );
+      const functionOf = unwindChains(r, off, 2 * n);
+      const functions = new Map<number, { entry: Entry; end: number }>();
+      const parts = new Map<number, { begin: number; end: number }[]>();
+      let stray = 0;
+      let odd = 0;
+      const list = (begin: number, end: number) => {
+        const entry: Entry = { addr: base + BigInt(begin), size: end - begin, name: null, source: "pdata" };
+        procs.push(entry);
+        if (!functions.has(begin)) functions.set(begin, { entry, end });
+      };
       for (let i = 0; i < n; i++) {
         const p = po + i * 12;
         if (!r.ok(p, 12)) {
@@ -612,20 +704,118 @@ function peSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
         const begin = r.u32(p);
         const end = r.u32(p + 4);
         if (begin === 0 && end === 0) continue;
-        procs.push({ addr: base + BigInt(begin), size: end > begin ? end - begin : null, name: null, source: "pdata" });
+        const sec = sectionAt(begin);
+        if (!sec || end <= begin || end > sec.end) {
+          stray++;
+          continue;
+        }
+        const of = functionOf(r.u32(p + 8));
+        if (of) {
+          const same = parts.get(of.begin);
+          if (same) same.push({ begin, end });
+          else parts.set(of.begin, [{ begin, end }]);
+          continue;
+        }
+        if (of === undefined) odd++;
+        list(begin, end);
       }
+      let manyParts = 0;
+      for (const [begin, ranges] of parts) {
+        const f = functions.get(begin);
+        if (!f) {
+          // the chain leads to a function the table does not list
+          odd += ranges.length;
+          for (const x of ranges) list(x.begin, x.end);
+          continue;
+        }
+        ranges.sort((x, y) => x.begin - y.begin);
+        const apart: { addr: string; size: number }[] = [];
+        let more = false;
+        for (const x of ranges)
+          if (x.begin === f.end) f.end = x.end;
+          else if (apart.length < PART_CAP) apart.push({ addr: hex(base + BigInt(x.begin)), size: x.end - x.begin });
+          else more = true;
+        f.entry.size = f.end - begin;
+        if (apart.length) f.entry.parts = apart;
+        if (more) manyParts++;
+      }
+      if (stray)
+        unread.push(`${stray} entries of .pdata give no range inside a section of the image and were not read`);
+      if (odd)
+        unread.push(
+          `${odd} entries of .pdata may be parts of other functions: their unwind data could not be read, or leads to no listed function`,
+        );
+      if (manyParts)
+        unread.push(`${manyParts} functions have more than ${PART_CAP} parts; the first ${PART_CAP} are given`);
     }
+  }
+  // .pdata need not list a function that calls no other, so the next start listed is not always the
+  // next function
+  const procedures = mergeProcedures(procs, sectionFinder(s), false);
+  if (!pd.size) {
+    if (secs.some((x) => x.code))
+      notes.push("this file has no .pdata, so only functions with an export are listed, without sizes");
+  } else if (machine === 0x8664) {
+    const exported = procedures.filter((p) => p.sources.join() === "export").length;
+    if (exported)
+      notes.push(
+        `${exported} functions are known only by an export (.pdata need not list a function that calls no other), so their sizes are not known`,
+      );
   }
   const coff = r.u32(pe + 16);
   if (r.u32(pe + 12) && coff) unread.push(`the COFF symbol table (${coff} entries) is not read yet`);
+  unread.push(...goTableOfPe(b, s));
   return {
     arch: s.arch,
     symbols,
-    procedures: mergeProcedures(procs, sectionFinder(s)),
+    procedures,
     unread: capNotes([...unread, ...r.names.notes()]),
     linkage,
-    notes: [],
+    ...read.incomplete(),
+    notes,
   };
+}
+
+/** An x64 RUNTIME_FUNCTION: a range of code, and where its unwind data is. */
+interface Unwind {
+  begin: number;
+  end: number;
+  data: number;
+}
+
+/** For the unwind data address of an entry: null when the entry is a function of its own, the entry
+ * of the function it is a part of, or undefined when that cannot be told. Follows at most `room`
+ * different addresses in all. */
+function unwindChains(r: R, off: (rva: number) => number | null, room: number) {
+  /** What the unwind data at an address says it continues: null for nothing. */
+  const continued = (data: number): Unwind | null | undefined => {
+    let at = data - 1; // the lowest bit set: the address of another entry, which has the unwind data
+    if ((data & 1) === 0) {
+      const o = off(data);
+      if (o === null || !r.ok(o, 4)) return undefined;
+      const version = r.u8(o) & 7;
+      if (version !== 1 && version !== 2) return undefined;
+      const chained = (r.u8(o) >> 3) & 4;
+      if (!chained) return null;
+      // the other entry follows the unwind codes, whose count is rounded up to even
+      at = data + 4 + 2 * ((r.u8(o + 2) + 1) & ~1);
+    }
+    const o = off(at);
+    if (o === null || off(at + 11) !== o + 11 || !r.ok(o, 12)) return undefined;
+    return { begin: r.u32(o), end: r.u32(o + 4), data: r.u32(o + 8) };
+  };
+  const known = new Map<number, Unwind | null | undefined>();
+  const functionOf = (data: number, depth = 0): Unwind | null | undefined => {
+    if (known.has(data)) return known.get(data);
+    if (depth > CHAIN_CAP || known.size >= room) return undefined;
+    known.set(data, undefined); // what a chain that returns here finds
+    const next = continued(data);
+    const last = next && functionOf(next.data, depth + 1);
+    const found = next && (last === undefined ? undefined : (last ?? next));
+    known.set(data, found);
+    return found;
+  };
+  return (data: number) => functionOf(data);
 }
 
 // ---------------------------------------------------------------------------------------- Mach-O
@@ -658,48 +848,54 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
   const symbols: Sym[] = [];
   if (symtab) {
     const ent = is64 ? 16 : 12;
-    let noName = 0;
+    let [noName, noSize, stabs] = [0, 0, 0];
     for (let i = 0; i < symtab.nsyms; i++) {
       const p = symtab.symoff + i * ent;
       if (!r.ok(p, ent)) {
         unread.push(`the symbol table is cut after ${i} of ${symtab.nsyms} entries`);
         break;
       }
-      const strx = r.u32(p);
-      const type = r.u8(p + 4);
-      const sect = r.u8(p + 5);
-      const desc = r.u16(p + 6);
-      const value = is64 ? r.u64(p + 8) : BigInt(r.u32(p + 8));
-      if (type & 0xe0) continue; // a debugger (stab) entry
+      const { strx, type, sect, stab, common, defined, bind, addr, size, ordinal } = nlist(r.dv, p, le, is64);
+      if (stab) {
+        stabs++;
+        continue;
+      }
       if (strx !== 0 && (strx >= symtab.strsize || !r.ok(symtab.stroff + strx, 1))) noName++;
+      if (common && size === null) noSize++;
       const t = type & 0x0e;
-      const defined = t !== 0x0 || value !== 0n; // N_UNDF with a value is a common symbol
       const sec = t === 0x0e ? sects[sect - 1] : undefined;
       const code = sec ? (sec.flags & 0x800004) !== 0 : false;
-      const ord = (desc >> 8) & 0xff;
       symbols.push({
         name: strx < symtab.strsize ? r.cstr(symtab.stroff + strx, symtab.stroff + symtab.strsize) : "",
-        addr: defined ? hex(value) : null,
-        size: null,
-        kind: code ? "function" : t === 0x0e ? "object" : "other",
-        bind: type & 0x01 ? (desc & 0x80 ? "weak" : "global") : "local",
+        addr,
+        size,
+        kind: code ? "function" : t === 0x0e || common ? "object" : "other",
+        bind,
         defined,
-        section: sec ? `${sec.segment},${sec.name}` : t === 0x02 ? "*ABS*" : null,
+        section: sec ? `${sec.segment},${sec.name}` : common ? "*COM*" : t === 0x02 ? "*ABS*" : null,
         source: "nlist",
         version: null,
         versionHidden: false,
-        library: !defined && ord > 0 && ord <= dylibs.length ? dylibs[ord - 1]! : null,
+        library: dylibs[ordinal - 1] ?? null,
       });
     }
     if (noName) unread.push(`${noName} names of the symbol table lie outside its string table or the file`);
+    if (symbols.length && symtab.strsize && !r.ok(symtab.stroff, symtab.strsize))
+      unread.push(
+        `the string table runs past the end of the ${b.length < all.length ? "slice" : "file"}: a name in it may be cut short`,
+      );
+    if (noSize) unread.push(`${noSize} common symbols have a size of 2^53 bytes or more, which is not given`);
+    if (stabs) notes.push(`${stabs} debugger entries (stabs) of the symbol table are not listed`);
   } else notes.push("no LC_SYMTAB");
   // a procedure lies inside an instruction section: __mh_execute_header names __text as its
   // section but sits at the start of __TEXT, before it
   const textSecs = { ...s, sections: s.sections.filter((x) => (x.flags & 0x800004) !== 0) };
   const inText = sectionFinder(textSecs);
-  const procs: Parameters<typeof mergeProcedures>[0] = symbols
+  const procs: Entry[] = symbols
     .filter((x) => x.kind === "function" && x.defined && inText(BigInt(x.addr!)) !== null)
     .map((x) => ({ addr: BigInt(x.addr!), size: null, name: x.name, source: "nlist" }));
+  /** How many starts the table gave, when it was read to its end. */
+  let listed: number | null = 0;
   if (starts && starts.size > 0) {
     // ULEB deltas from the start of __TEXT
     const text = s.segments.find((g) => g.name === "__TEXT");
@@ -713,15 +909,18 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
         if (d.v === 0) break;
         a += BigInt(d.v);
         procs.push({ addr: a, size: null, name: null, source: "function-starts" });
+        listed++;
       }
     } catch (e) {
       unread.push(`LC_FUNCTION_STARTS: ${(e as Error).message}`);
+      listed = null;
     }
   }
+  if (listed === 0 && textSecs.sections.length) withoutStarts(b, le, s, procs.length, unread, notes);
   return {
     arch: s.arch,
     symbols,
-    procedures: mergeProcedures(procs, inText),
+    procedures: mergeProcedures(procs, inText, !!listed),
     unread: capNotes([...unread, ...r.names.notes()]),
     notes,
   };
@@ -739,8 +938,11 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
     if (p + l.n + l.v > end) throw new Error("a name runs past its table");
     return { s: text.slice(p + l.n, l.v), n: l.n + l.v };
   };
-  let importedFuncs = 0;
-  const exportNames = new Map<number, string>();
+  /** The imports of each kind, whose indices come before those of what is defined here, functions first. */
+  const imports: Sym[][] = [[], [], [], [], []];
+  const imported = imports[0]!;
+  /** Every name each function is exported by, in file order. */
+  const exportNames = new Map<number, string[]>();
   const names = new Map<number, string>();
   const bodies: { offset: number; size: number }[] = [];
   for (const sec of s.sections) {
@@ -762,7 +964,6 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
           const kind = b[p++]!;
           if (kind === 0) {
             p += uleb(b, p).n;
-            importedFuncs++;
           } else if (kind === 1) {
             p++;
             const f = b[p++]!;
@@ -777,7 +978,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
             p++;
             p += uleb(b, p).n;
           } else throw new Error(`import kind ${kind}`);
-          symbols.push({
+          const sym: Sym = {
             name: field.s,
             addr: null,
             size: null,
@@ -789,7 +990,9 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
             version: null,
             versionHidden: false,
             library: mod.s,
-          });
+          };
+          symbols.push(sym);
+          imports[kind]!.push(sym);
         }
       } else if (sec.type === 7) {
         const count = uleb(b, p);
@@ -801,21 +1004,26 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
           const kind = b[p++]!;
           const idx = uleb(b, p);
           p += idx.n;
-          if (kind === 0) exportNames.set(idx.v, n.s);
-          else
+          if (kind === 0) {
+            const same = exportNames.get(idx.v);
+            if (same) same.push(n.s);
+            else exportNames.set(idx.v, [n.s]);
+          } else {
+            const from = imports[kind]?.[idx.v];
             symbols.push({
               name: n.s,
               addr: null,
               size: null,
               kind: kind === 3 ? "object" : "other",
               bind: "global",
-              defined: true,
-              section: kind === 3 ? "GLOBAL" : kind === 2 ? "MEMORY" : kind === 1 ? "TABLE" : null,
+              defined: !from,
+              section: from ? null : kind === 3 ? "GLOBAL" : kind === 2 ? "MEMORY" : kind === 1 ? "TABLE" : null,
               source: "export",
               version: null,
               versionHidden: false,
-              library: null,
+              library: from ? from.library : null,
             });
+          }
         }
       } else if (sec.type === 10) {
         const count = uleb(b, p);
@@ -857,27 +1065,51 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
     }
   }
   const procedures: Procedure[] = [];
-  bodies.forEach((body, i) => {
-    const idx = importedFuncs + i;
-    const nm = names.get(idx) ?? exportNames.get(idx) ?? null;
-    if (nm !== null)
+  /** Lists a function's names, the name section's first, and returns the first of them. A module's
+   * export names are distinct, so only the name section's can come twice. */
+  const nameAll = (exported: string[], own: string | undefined, from: Pick<Sym, "addr" | "size" | "library">) => {
+    const { addr, size, library } = from;
+    const add = (name: string, source: string) =>
       symbols.push({
-        name: nm,
-        addr: hex(body.offset),
-        size: body.size,
+        name,
+        addr,
+        size,
         kind: "function",
-        bind: exportNames.has(idx) ? "global" : "local",
-        defined: true,
-        section: "CODE",
-        source: names.has(idx) ? "wasm-name" : "export",
+        bind: exported.length ? "global" : "local",
+        defined: addr !== null,
+        section: addr === null ? null : "CODE",
+        source,
         version: null,
         versionHidden: false,
-        library: null,
+        library,
       });
-    procedures.push({ addr: hex(body.offset), size: body.size, name: nm, sources: ["wasm-code"], section: "CODE" });
+    if (own !== undefined && addr !== null) add(own, "wasm-name");
+    for (const name of exported) if (name !== own) add(name, "export");
+    return own ?? exported[0] ?? null;
+  };
+  bodies.forEach((body, i) => {
+    const idx = imported.length + i;
+    const at = { addr: hex(body.offset), size: body.size };
+    const name = nameAll(exportNames.get(idx) ?? [], names.get(idx), { ...at, library: null });
+    procedures.push({ ...at, name, sources: ["wasm-code"], section: "CODE" });
   });
+  // an exported function without a body here is an imported one, which is listed by its import's name
+  let bodiless = 0;
+  for (const [idx, exported] of exportNames) {
+    const from = imported[idx];
+    if (from) nameAll(exported, from.name, from);
+    else if (idx >= imported.length + bodies.length) bodiless += exported.length;
+  }
+  if (bodiless) unread.push(`${bodiless} exports name functions that the file does not have`);
+  // wasm-ld takes a module with this section for an object file; the section's name and version take 9 bytes
+  if (s.sections.some((x) => x.type === 0 && x.name === "linking" && x.fileSize > 9))
+    unread.push("this is an object file: the names in its linking section were not read");
+  // llvm-nm gives offsets in the code section for these two kinds of module, and file offsets for any other
+  const has = (...names: string[]) => s.sections.some((x) => x.type === 0 && names.includes(x.name));
+  const kind = has("linking") ? "an object file" : has("dylink.0", "dylink") ? "a module for dynamic linking" : null;
+  const llvm = kind ? `; in ${kind} llvm-nm counts from the start of that section's contents` : ", as LLVM places them";
   const notes = [
-    "wasm addresses are file offsets of each function's entry in the code section (its size field, as LLVM places them); data symbols have no address",
+    `wasm addresses are file offsets of each function's entry in the code section (its size field${llvm}); data symbols have no address`,
   ];
   return { arch: s.arch, symbols, procedures, unread: capNotes([...unread, ...text.notes()]), notes };
 }
@@ -896,7 +1128,8 @@ export function symbols(b: Uint8Array, format: string): SymbolSlice[] {
       const fat = magic === 0xcafebabe || magic === 0xcafebabf ? fatSlices(b) : null;
       return slices.map((s, i) => {
         const size = fat ? fat[i]!.size : b.length;
-        return s.base + size <= b.length
+        const readable = s.base + size <= b.length && !(fat && notMacho(b, fat[i]!));
+        return readable
           ? machoSymbols(b, s, size)
           : { arch: s.arch, symbols: [], procedures: [], unread: s.notes, notes: [] };
       });

@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
+import { makePe64 } from "@re4exa/core/testing/gen";
 import { runOperation } from "../src/ops/registry.ts";
+import { closePm } from "../src/pm/db.ts";
 import type { Procedure, Sym } from "../src/readers/symbols.ts";
 
 const REAX = join(import.meta.dirname, "..");
@@ -121,6 +123,168 @@ test("[+rea.tool/list_names] every fixture's symbols equal LLVM's: ELF .symtab a
     }
   }
   assert.ok(compared >= 210, `${compared} symbols compared`);
+});
+
+test("[+rea.tool/list_names] the text calls a symbol undefined only when the file does not define it, and says of one it defines without an address that it has none", async () => {
+  const none: string[] = [];
+  for (const file of Object.keys(KEY)) {
+    const { data, text } = await runOperation("inventory.symbols", { path: file, limit: 5000 }, ctx);
+    const { items } = data as { items: Sym[] };
+    const words = text
+      .split("\n")
+      .slice(1)
+      .map((l) => l.trim().split("  ")[0]);
+    assert.deepEqual(
+      words,
+      items.map((x) => x.addr ?? (x.defined ? "no address" : "undefined")),
+      file,
+    );
+    for (const x of items) if (x.addr === null && x.defined) none.push(`${file} ${x.name}`);
+  }
+  // what the two modules define and export besides functions: a memory each, and the library a global
+  assert.deepEqual(none.sort(), [
+    "hello-wasm32-wasi-s.wasm memory",
+    "lib-wasm32-freestanding-s.wasm memory",
+    "lib-wasm32-freestanding-s.wasm reax_counter",
+  ]);
+
+  const part = (id: number, ...body: number[]) => [id, body.length, ...body];
+  const name = (s: string) => [s.length, ...Buffer.from(s, "latin1")];
+  // imports a global, and defines a table, a memory and a global, which it exports
+  const wasm = Buffer.from([
+    ...[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
+    ...part(2, 1, ...name("env"), ...name("outside"), 3, 0x7f, 0),
+    ...part(4, 1, 0x70, 0, 1),
+    ...part(5, 1, 0, 1),
+    ...part(6, 1, 0x7f, 0, 0x41, 7, 0x0b),
+    ...part(7, 3, ...name("memory"), 2, 0, ...name("table"), 1, 0, ...name("own"), 3, 1),
+  ]);
+  // the address of its first export is in the export tables: the text there names a function of another DLL
+  const pe = Buffer.from(makePe64({ imports: {}, exports: ["away", "here"], dllName: "OTHER.away" }));
+  const section = pe.indexOf(".edata\0", 0, "latin1");
+  const [rva, raw] = [pe.readUInt32LE(section + 12), pe.readUInt32LE(section + 20)];
+  pe.writeUInt32LE(pe.readUInt32LE(raw + 12), raw + pe.readUInt32LE(raw + 28) - rva);
+  const ws = mkdtempSync(join(tmpdir(), "reax-words-"));
+  const home = join(ws, "home");
+  try {
+    const run = async (op: string, path: string, name?: string) =>
+      (await runOperation(op, { path, ...(name && { name }) }, { workspace: ws, home })) as Any;
+    writeFileSync(join(ws, "m.wasm"), wasm);
+    for (const [asked, line] of [
+      ["outside", "  undefined, from env  object global  [import]"],
+      ["memory", "  no address  other global, in MEMORY  [export]"],
+      ["own", "  no address  object global, in GLOBAL  [export]"],
+    ] as const)
+      assert.deepEqual((await run("read.symbol", "m.wasm", asked)).text.split("\n").slice(1), [line]);
+    assert.deepEqual((await run("inventory.symbols", "m.wasm")).text.split("\n").slice(1), [
+      "  undefined  object global  outside  [env]",
+      "  no address  other global  memory  (MEMORY)",
+      "  no address  other global  table  (TABLE)",
+      "  no address  object global  own  (GLOBAL)",
+    ]);
+    await run("session.index", "m.wasm");
+    assert.deepEqual((await run("search.symbols", "m.wasm")).text.split("\n").slice(1), [
+      "  undefined  object global  outside  [wasm32]",
+      "  no address  other global  memory  [wasm32]",
+      "  no address  other global  table  [wasm32]",
+      "  no address  object global  own  [wasm32]",
+    ]);
+    writeFileSync(join(ws, "f.dll"), pe);
+    const forwarded = await run("inventory.symbols", "f.dll");
+    const [away, here] = forwarded.data.items;
+    assert.deepEqual([away.defined, away.addr, away.library, here.defined], [false, null, "OTHER.away", true]);
+    assert.deepEqual(forwarded.text.split("\n").slice(1), [
+      "  undefined  other global  away  [OTHER.away]",
+      `  ${here.addr}  ${here.kind} global  here  (${here.section})`,
+    ]);
+  } finally {
+    closePm(home);
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("[+rea.tool/list_names] a table, memory, global or tag that a WebAssembly module imports and exports again is undefined and from the import's module; the indices after the imports are what the module defines", async () => {
+  const part = (id: number, ...body: number[]) => [id, body.length, ...body];
+  const name = (s: string) => [s.length, ...Buffer.from(s, "latin1")];
+  const KINDS = ["function", "table", "memory", "global", "tag"];
+  const TYPES = [[], [0x70, 0, 1], [0, 1], [0x7f, 0], [0, 0]];
+  /** An import of the kind; the module's name says how many of the kind came before it. */
+  const from = (kind: number, i: number) => [
+    ...name(`${KINDS[kind]}s${i}`),
+    ...name(`${KINDS[kind]}${i}`),
+    kind,
+    ...TYPES[kind]!,
+  ];
+  // two tables, a memory, a global and a tag are imported, with a function between them, and one of each is defined
+  const imports = [from(1, 0), from(3, 0), [...name("env"), ...name("f"), 0, 0], from(2, 0), from(1, 1), from(4, 0)];
+  /** The exports: name, kind and index. The last three are of nothing the module has, and of no known kind. */
+  const exports: [string, number, number][] = [
+    ["t0", 1, 0],
+    ["t1", 1, 1],
+    ["t2", 1, 2],
+    ["memory0", 2, 0],
+    ["m1", 2, 1],
+    ["g0", 3, 0],
+    ["g1", 3, 1],
+    ["e0", 4, 0],
+    ["e1", 4, 1],
+    ["none", 3, 2],
+    ["far", 2, 127],
+    ["odd", 9, 0],
+  ];
+  const wasm = Buffer.from([
+    ...[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
+    ...part(1, 1, 0x60, 0, 0),
+    ...part(2, imports.length, ...imports.flat()),
+    ...part(4, 1, 0x70, 0, 1),
+    ...part(5, 1, 0, 1),
+    ...part(13, 1, 0, 0),
+    ...part(6, 1, 0x7f, 0, 0x41, 7, 0x0b),
+    ...part(7, exports.length, ...exports.flatMap(([n, kind, index]) => [...name(n), kind, index])),
+  ]);
+  const ws = mkdtempSync(join(tmpdir(), "reax-passed-"));
+  try {
+    writeFileSync(join(ws, "m.wasm"), wasm);
+    const run = async (op: string, args: Any = {}) =>
+      (await runOperation(op, { path: "m.wasm", ...args }, { workspace: ws })) as Any;
+    const { data, text, coverage } = await run("inventory.symbols");
+    assert.equal(coverage, "complete");
+    const rows = data.items.filter((x: Sym) => x.source === "export");
+    assert.deepEqual(
+      rows.map((x: Sym) => [x.name, x.defined, x.library, x.section]),
+      [
+        ["t0", false, "tables0", null],
+        ["t1", false, "tables1", null],
+        ["t2", true, null, "TABLE"],
+        ["memory0", false, "memorys0", null],
+        ["m1", true, null, "MEMORY"],
+        ["g0", false, "globals0", null],
+        ["g1", true, null, "GLOBAL"],
+        ["e0", false, "tags0", null],
+        ["e1", true, null, null],
+        ["none", true, null, "GLOBAL"],
+        ["far", true, null, "MEMORY"],
+        ["odd", true, null, null],
+      ],
+    );
+    assert.ok(rows.every((x: Sym) => x.addr === null));
+    const lines = text.split("\n");
+    assert.ok(lines.includes("  undefined  other global  t1  [tables1]"), text);
+    assert.ok(lines.includes("  no address  other global  t2  (TABLE)"), text);
+    // the import keeps its own row, also where the export has the same name
+    const both = (await run("read.symbol", { name: "memory0" })).data.symbols;
+    assert.deepEqual(
+      both.map((x: Sym) => [x.source, x.defined, x.library]),
+      [
+        ["import", false, "memorys0"],
+        ["export", false, "memorys0"],
+      ],
+    );
+    const { symbols } = (await run("inventory.overview")).data.slices[0];
+    assert.deepEqual(symbols, { defined: 7, undefined: imports.length + 5 });
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });
 
 test("[-rea.tool/list_names] filters narrow the list exactly; a non-binary, a bad filter and an unknown slice are refused", async () => {
@@ -295,6 +459,54 @@ test("[-rea.tool/address_name] [-rea.tool/resolve_containing_procedure] an addre
     const g = (await runOperation("read.symbol", { path: f, address: gap }, ctx)).data as Any;
     assert.equal(g.procedure, null);
   }
+});
+
+test("[-rea.tool/address_name] [+RX-1/coverage-symbol] where a file records no symbol sizes (Mach-O, PE exports) an address is named only after a symbol of its own section, and not past the start of a function in .pdata; elsewhere it is in no known symbol, and the result is complete for a PE, and partial for these Mach-O files, whose unwind tables are not read", async () => {
+  let named = 0;
+  let none = 0;
+  let past = 0;
+  for (const [f, { format, slices }] of Object.entries(LAYOUT)) {
+    if (format !== "macho" && format !== "pe") continue;
+    assert.equal(slices.length, 1, f);
+    const { nm, exports, imageBase, pdata = [] } = KEY[f].slices[0];
+    const starts: bigint[] = pdata.map((x: Any) => BigInt(x.addr));
+    const place = (rva: string) => BigInt(imageBase) + BigInt(rva);
+    const symbols: { name: string; at: bigint }[] =
+      format === "pe"
+        ? exports.map((x: Any) => ({ name: x.name, at: place(x.rva) }))
+        : nm.filter((x: Any) => x.addr !== null).map((x: Any) => ({ name: x.name, at: BigInt(x.addr) }));
+    for (const s of slices[0].sections) {
+      const start = format === "pe" ? place(s.rva) : BigInt(s.addr);
+      const size = BigInt(s.vsize ?? s.size);
+      for (const a of new Set([start, start + size / 2n, start + size - 1n])) {
+        const address = `0x${a.toString(16)}`;
+        const what = `${f} ${s.name} ${address}`;
+        const before = symbols.filter((x) => x.at >= start && x.at <= a);
+        const nearest = before.toSorted((x, y) => Number(y.at - x.at))[0]?.at;
+        const ended = starts.some((x) => nearest !== undefined && x > nearest && x <= a);
+        if (ended) past++;
+        const names = ended ? [] : before.filter((x) => x.at === nearest).map((x) => x.name);
+        const r = await runOperation("read.symbol", { path: f, address }, ctx);
+        const d = r.data as Any;
+        assert.equal(r.coverage, format === "pe" ? "complete" : "partial", what);
+        if (names.length) {
+          assert.ok(names.includes(d.symbol?.name), `${what}: ${d.symbol?.name}, not ${names}`);
+          assert.equal(d.symbolDelta, Number(a - nearest!), what);
+          named++;
+          continue;
+        }
+        assert.deepEqual([d.symbol, d.symbolDelta, d.symbolCovers], [null, null, null], what);
+        if (d.procedure) continue;
+        assert.equal(d.label, null, what);
+        assert.match(r.text, /is in no known procedure or symbol$/, what);
+        none++;
+      }
+    }
+  }
+  assert.ok(
+    named > 40 && none > 80 && past > 0,
+    `${named} addresses named, ${none} in no symbol, ${past} past a start`,
+  );
 });
 
 test("[+rea.tool/binary_overview] one call names each slice's architecture, kind, entry point and counts, as LLVM reads them", async () => {

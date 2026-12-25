@@ -66,7 +66,9 @@ Nothing may be installed, and only Node 24 built-ins are used (`node:net`, `node
   `recovered` (ready line and `status`) is `null` or `{reason: "pid-dead" | "unreachable" |
   "unreadable", pid}`. The test seam `DAEMON_HOOKS` (in process only, like PM's `MIGRATE_HOOKS`)
   can turn step 1 off and pause between steps 2 and 3. There is no environment-variable seam.
-- **Protocol, version 1:** UTF-8 JSON, one frame per line. A frame is at most 64 KiB; at most 32
+- **Protocol, version 1:** UTF-8 JSON, one frame per line. A request is at most 64 KiB. A reply is at
+  most 640 KiB: a job's result takes up to 512 KiB (`resultBudget`), and its text and the frame add to
+  it; the daemon sends the error `result_too_large` in place of a larger one. At most 32
   connections at once (amended by SCH, ADR 0008: the next one gets one
   `{"type":"hello","ok":false,"error":{code:"daemon_busy",retryable:true,…}}` frame before it has
   sent anything, and is then closed like any refused connection; past 64 sockets, and while

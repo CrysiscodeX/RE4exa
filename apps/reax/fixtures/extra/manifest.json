@@ -54,6 +54,72 @@
    "size": 360064,
    "format": "macho",
    "made": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew) commit-hash 58cf8f9c35b355199727627d07ae34a4e2846d67; cargo 1.99.1 (5f94df478 2026-08-27) (Homebrew); cargo-auditable 0.7.7; rust-audit-info 0.5.4: RUSTFLAGS=\"--remap-path-prefix=<build dir>=/reax --remap-path-prefix=/tmp/reax-cargo=/cargo\" cargo auditable build --release --locked (fixtures/extra-src/rust-deps)"
+  },
+  "go-symtab-x86_64-linux": {
+   "sha256": "70b441a9743f2288495b00b5378d0d1bfa3e10d92c4c8af0846c72678292f3ad",
+   "size": 1323318,
+   "format": "elf",
+   "made": "go version go1.27.5 linux/amd64: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-w"
+  },
+  "go-symtab-aarch64-macos": {
+   "sha256": "8dd75912fdf7b3beef4f1a60926577a5751a98de8eb5e221c57ba0f02697ae8b",
+   "size": 1253890,
+   "format": "macho",
+   "made": "go version go1.27.5 linux/amd64: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags=-w"
+  },
+  "go-symtab-x86_64-windows.exe": {
+   "sha256": "f89b31a8b79525f038a566944251192be05712d0ea68cac36db237e4d46dd516",
+   "size": 1305600,
+   "format": "pe",
+   "made": "go version go1.27.5 linux/amd64: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags=-w"
+  },
+  "sections-x86_64-linux-gnu.o": {
+   "sha256": "5fa20badf25d16f7c5fa2cdf08b01cda7c7f5595e8242c0a169278be0931a44a",
+   "size": 2976,
+   "format": "elf",
+   "made": "zig 0.15.2: zig cc -target x86_64-linux-gnu.2.28 -O1 -g0 -ffunction-sections -fno-addrsig -c object.c"
+  },
+  "chained-x86_64-windows.dll": {
+   "sha256": "38e9cf53221f92f5b4fb112fcc89216d79b93794be4885192de587807638da17",
+   "size": 2560,
+   "format": "pe",
+   "made": "zig 0.15.2: zig cc -target x86_64-windows-gnu -nostdlib -shared -s chained.s; normalisePE: TimeDateStamp = 0"
+  },
+  "exports-wasm32.wasm": {
+   "sha256": "6f8b413256b08669373cfa447642f6fe56bffed037f4bee103aff7dcb6cc66f0",
+   "size": 510,
+   "format": "wasm",
+   "made": "zig 0.15.2: zig cc -target wasm32-freestanding -O1 -g0 -nostdlib -Wl,--no-entry -Wl,--export=first -Wl,--export=freeUsize -Wl,--export=freeU8 -Wl,--export=single exports.c"
+  },
+  "facts-aarch64-macos.o": {
+   "sha256": "a4dc0c366420955236ed90b10b41856b2c3846c44560812f794ab92e42c90a95",
+   "size": 1096,
+   "format": "macho",
+   "made": "Ubuntu clang version 18.1.3 (1ubuntu1): clang-18 --target=arm64-apple-macos12 -O1 -g0 -fcommon -fno-ident -c facts.c"
+  },
+  "facts-x86_64-linux-gnu.o": {
+   "sha256": "6cebd9fe046021c75b15eeda16a99743af81ab1f0dd368db3a3ed7c2f3849c13",
+   "size": 1504,
+   "format": "elf",
+   "made": "Ubuntu clang version 18.1.3 (1ubuntu1): clang-18 --target=x86_64-linux-gnu -fno-addrsig -O1 -g0 -fcommon -fno-ident -c facts.c"
+  },
+  "slices-universal-macos.o": {
+   "sha256": "f58e8bae6c159ba44b9a3ba2c668fe3554e9cd203bd7c95185f2f0dcc56205c8",
+   "size": 3424,
+   "format": "macho-fat",
+   "made": "Ubuntu clang version 18.1.3 (1ubuntu1): clang-18 --target=<arch>-apple-macos12 -O1 -g0 -DVALUE=<value> -DONLY=reax_only_<arch> -DDATA=reax_data_<arch> -c slices.c -o <arch>.o; llvm-lipo-18 -create x86_64.o -segalign x86_64 10 x86_64h.o -segalign x86_64h 10 arm64.o -segalign arm64 10 arm64e.o -segalign arm64e 10"
+  },
+  "binds-x86_64-macos": {
+   "sha256": "d15d8deeb2c24a42f0a8d5c76f0a29ea1566b81b2fdd0e8cf6081f64ecd44280",
+   "size": 16844,
+   "format": "macho",
+   "made": "Ubuntu clang version 18.1.3 (1ubuntu1): clang-18 --target=x86_64-apple-macos12 -O1 -fno-rtti -fno-exceptions -c binds.cc; ld64.lld-18 -arch x86_64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -no_fixup_chains binds.o -lSystem; _reax_hidden is _reax_listed in the exports trie; llvm-strip-18"
+  },
+  "binds-chained-aarch64-macos": {
+   "sha256": "f3b49511bd1a2528965074909c1ab169b9c3cc0f3ecaedd19a83fd9ac28bc742",
+   "size": 50144,
+   "format": "macho",
+   "made": "Ubuntu clang version 18.1.3 (1ubuntu1): clang-18 --target=arm64-apple-macos12 -O1 -fno-rtti -fno-exceptions -c binds.cc; ld64.lld-18 -arch arm64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -fixup_chains binds.o -lSystem; llvm-strip-18"
   }
  }
 }

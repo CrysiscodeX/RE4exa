@@ -457,18 +457,17 @@ test(
         }
         const long = await c.tool("identify_file", { ["k".repeat(100_000)]: 1 });
         assert.ok(long.isError && long.text.length < 8000, "a long detail is cut");
-        // REAX_HOME is a file here, so the program model cannot be created
+        // pm.db is not a database here, an error that has no code
         assert.deepEqual(await c.tool("session_index", { path: "hello-x86_64-linux-gnu.2.28-g" }), {
           text: "reax had an internal error; its server's stderr has the details",
           isError: true,
         });
-        await until("the details on stderr", () => /reax mcp: .*(EEXIST|ENOTDIR|ENOENT)/.test(c.err()));
+        await until("the details on stderr", () => /reax mcp: .*file is not a database/.test(c.err()));
         assert.equal((await c.tool("identify_file", { path: "hello-universal-macos-s" })).isError, false);
       },
       (box) => {
-        const file = join(box.root, "a-file");
-        writeFileSync(file, "x");
-        return [["--workspace", BIN], { REAX_HOME: file }];
+        writeFileSync(join(box.home, "pm.db"), "x".repeat(5000));
+        return [];
       },
     );
   },
@@ -858,9 +857,8 @@ test("[-RX-MCP/tools-call] a client that closed stderr still gets every reply", 
       assert.deepEqual((await c.request("ping")).result, {});
     },
     (box) => {
-      const file = join(box.root, "a-file");
-      writeFileSync(file, "x");
-      return [["--workspace", BIN], { REAX_HOME: file }];
+      writeFileSync(join(box.home, "pm.db"), "x".repeat(5000));
+      return [];
     },
   );
 });

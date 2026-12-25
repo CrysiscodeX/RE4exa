@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { isCoreError } from "@re4exa/core/errors";
+import { OBJECT_FIXTURE } from "../scripts/extra-fixtures.ts";
 import { PAGE_MAX } from "../src/ops/page.ts";
 import { PM_HOOKS } from "../src/ops/pm.ts";
 import { runOperation } from "../src/ops/registry.ts";
@@ -281,6 +282,23 @@ test("[-RX-PM/store] a migration step that fails leaves the previous version and
   }
 });
 
+test("[-RX-PM/store] a migration step after which SQLite itself rolled back fails with the step's error, and leaves the previous version and schema", () => {
+  const h = homeDir();
+  try {
+    const first = { version: 1, sql: ["CREATE TABLE one (a INTEGER UNIQUE)", "INSERT INTO one VALUES (1)"] };
+    // a full disk makes SQLite roll back in the same way
+    const steps = [first, { version: 2, sql: ["CREATE TABLE two (b)", "INSERT OR ROLLBACK INTO one VALUES (1)"] }];
+    openPm(h.home, [first]);
+    closePm(h.home);
+    const before = schema(h.db);
+    assert.throws(() => openPm(h.home, steps), /^Error: UNIQUE constraint failed: one\.a$/);
+    assert.equal(version(h.db), 1);
+    assert.deepEqual(schema(h.db), before, "table two was not created");
+  } finally {
+    h.done();
+  }
+});
+
 test("[-RX-PM/store] a store newer than this code is refused with store_schema_newer, and its bytes are unchanged", async () => {
   const h = homeDir();
   try {
@@ -359,6 +377,36 @@ test("[+RX-PM/index-search] for every native fixture, search.symbols returns wha
       }
     }
     assert.ok(indexed >= 15, `${indexed} targets indexed`);
+  } finally {
+    h.done();
+  }
+});
+
+test("[+RX-1/object-files] search.symbols says of an object file, by path and by digest, in which section each symbol is, and once that an address is an offset in it; of a linked file it says neither", async () => {
+  const h = homeDir();
+  const OFFSETS = "; this is an object file: an address is an offset in the symbol's section";
+  try {
+    for (const [workspace, path, object] of [
+      [EXTRA, OBJECT_FIXTURE, true],
+      [BIN, "hello-x86_64-linux-gnu.2.28-g", false],
+    ] as const) {
+      const ctx = ctxFor(h.home, workspace);
+      const { digest } = (await runOperation("session.index", { path }, ctx)).data as { digest: string };
+      for (const args of [{ path }, { digest }, { path, query: "reax_" }]) {
+        const r = await runOperation("search.symbols", args, ctx);
+        const { items, page } = r.data as { items: (Sym & { arch: string })[]; page: { total: number } };
+        const [first, ...lines] = r.text.split("\n");
+        const query = "query" in args ? ` containing "${args.query}"` : "";
+        assert.equal(first, `${"path" in args ? path : digest}: ${page.total} symbols${query}${object ? OFFSETS : ""}`);
+        assert.ok(items.length > 1);
+        const place = (x: Sym) => (object && x.section !== null ? `  (${x.section})` : "");
+        assert.deepEqual(
+          lines,
+          items.map((x) => `  ${x.addr ?? "undefined"}  ${x.kind} ${x.bind}  ${x.name}  [${x.arch}]${place(x)}`),
+        );
+        if (object) assert.ok(new Set(items.map((x) => x.section)).size > 3, "several sections, and none");
+      }
+    }
   } finally {
     h.done();
   }

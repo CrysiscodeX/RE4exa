@@ -93,7 +93,7 @@
   },
   {
    "name": "inventory_symbols",
-   "description": "Every symbol a native binary names (ELF .symtab and .dynsym with versions, PE exports and imports, Mach-O nlist, wasm imports, exports and names): address, size, kind, binding, section and library. Filters by name, kind and defined or undefined; pages with offset and limit.",
+   "description": "The symbols a native binary names (ELF .symtab and .dynsym with versions, PE exports and imports, Mach-O nlist, wasm imports, exports and names): address, size, kind, binding, section and library. Filters by name, kind and defined or undefined; pages with offset and limit.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -105,7 +105,7 @@
      "arch": {
       "type": "string",
       "maxLength": 32,
-      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+      "description": "Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted"
      },
      "search": {
       "type": "string",
@@ -162,7 +162,7 @@
   },
   {
    "name": "inventory_procedures",
-   "description": "The procedures (functions) of a native binary with start address, size and name where known, merged from every table that records them: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.",
+   "description": "The procedures (functions) of a native binary with start address, size and name where known, merged from the tables reax reads: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -174,7 +174,7 @@
      "arch": {
       "type": "string",
       "maxLength": 32,
-      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+      "description": "Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted"
      },
      "search": {
       "type": "string",
@@ -253,7 +253,7 @@
   },
   {
    "name": "inventory_macho",
-   "description": "A Mach-O file's header and every load command with its fields (linked dylibs with versions, rpaths, install name, UUID, platform and minimum OS, SDK, entry point, linkedit tables, encryption), per slice, and its code signature: identifier, team, flags such as adhoc and linker-signed, hash type, entitlements, and every page hash recomputed over the file.",
+   "description": "A Mach-O file's header and every load command with its fields (of a segment only its name: inventory.segments has the rest; linked dylibs with versions, rpaths, install name, UUID, platform and minimum OS, SDK, entry point, linkedit tables, encryption), per slice, and its code signature: identifier, team, flags such as adhoc and linker-signed, hash type, entitlements, and every page hash recomputed over the file.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -334,7 +334,7 @@
   },
   {
    "name": "inventory_go",
-   "description": "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping. Functions filter by name and page with offset and limit.",
+   "description": "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping, each with its address (entry; null, with a limitation, when the file does not tell it). Functions filter by name and page with offset and limit.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -373,7 +373,7 @@
   },
   {
    "name": "inventory_rust",
-   "description": "A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.",
+   "description": "A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -558,7 +558,7 @@
   },
   {
    "name": "read_address",
-   "description": "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it.",
+   "description": "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it. In an ELF object file, where an address is an offset in a section, it names the sections that have it, 20 at most.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -580,7 +580,7 @@
      "arch": {
       "type": "string",
       "maxLength": 32,
-      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+      "description": "Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted"
      }
     },
     "required": [
@@ -616,7 +616,7 @@
      "arch": {
       "type": "string",
       "maxLength": 32,
-      "description": "Which slice of a universal binary (its architecture); the first slice if omitted"
+      "description": "Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted"
      }
     },
     "required": [

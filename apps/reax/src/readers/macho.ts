@@ -5,7 +5,8 @@
 // entitlements. Load commands are checked against llvm-objdump --macho --private-headers; the page
 // hashes are checked against the bytes they cover, which needs no tool at all.
 import { createHash } from "node:crypto";
-import { Names } from "./limits.ts";
+import { threadOf } from "./entry.ts";
+import { capNotes, NAME_CAP, Names } from "./limits.ts";
 
 export interface LoadCommand {
   index: number;
@@ -51,15 +52,33 @@ export interface MachoDetail {
   notes: string[];
 }
 
+// The names of mach-o/loader.h. A command, file type or platform without one is given as its number.
 const LC: Record<number, string> = {
   1: "LC_SEGMENT",
   2: "LC_SYMTAB",
+  3: "LC_SYMSEG",
+  4: "LC_THREAD",
+  5: "LC_UNIXTHREAD",
+  6: "LC_LOADFVMLIB",
+  7: "LC_IDFVMLIB",
+  8: "LC_IDENT",
+  9: "LC_FVMFILE",
+  10: "LC_PREPAGE",
   11: "LC_DYSYMTAB",
   12: "LC_LOAD_DYLIB",
   13: "LC_ID_DYLIB",
   14: "LC_LOAD_DYLINKER",
   15: "LC_ID_DYLINKER",
+  16: "LC_PREBOUND_DYLIB",
+  17: "LC_ROUTINES",
+  18: "LC_SUB_FRAMEWORK",
+  19: "LC_SUB_UMBRELLA",
+  20: "LC_SUB_CLIENT",
+  21: "LC_SUB_LIBRARY",
+  22: "LC_TWOLEVEL_HINTS",
+  23: "LC_PREBIND_CKSUM",
   25: "LC_SEGMENT_64",
+  26: "LC_ROUTINES_64",
   27: "LC_UUID",
   29: "LC_CODE_SIGNATURE",
   30: "LC_SEGMENT_SPLIT_INFO",
@@ -80,6 +99,10 @@ const LC: Record<number, string> = {
   48: "LC_VERSION_MIN_WATCHOS",
   49: "LC_NOTE",
   50: "LC_BUILD_VERSION",
+  54: "LC_ATOM_INFO",
+  55: "LC_FUNCTION_VARIANTS",
+  56: "LC_FUNCTION_VARIANT_FIXUPS",
+  57: "LC_TARGET_TRIPLE",
   2147483672: "LC_LOAD_WEAK_DYLIB",
   2147483676: "LC_RPATH",
   2147483679: "LC_REEXPORT_DYLIB",
@@ -88,6 +111,7 @@ const LC: Record<number, string> = {
   2147483688: "LC_MAIN",
   2147483699: "LC_DYLD_EXPORTS_TRIE",
   2147483700: "LC_DYLD_CHAINED_FIXUPS",
+  2147483701: "LC_FILESET_ENTRY",
 };
 const FILETYPE = [
   "",
@@ -103,6 +127,8 @@ const FILETYPE = [
   "DSYM",
   "KEXT_BUNDLE",
   "FILESET",
+  "GPU_EXECUTE",
+  "GPU_DYLIB",
 ];
 const MH_FLAGS: [number, string][] = [
   [0x1, "NOUNDEFS"],
@@ -111,10 +137,15 @@ const MH_FLAGS: [number, string][] = [
   [0x8, "BINDATLOAD"],
   [0x10, "PREBOUND"],
   [0x20, "SPLIT_SEGS"],
+  [0x40, "LAZY_INIT"],
   [0x80, "TWOLEVEL"],
   [0x100, "FORCE_FLAT"],
   [0x200, "NOMULTIDEFS"],
+  [0x400, "NOFIXPREBINDING"],
   [0x800, "PREBINDABLE"],
+  [0x1000, "ALLMODSBOUND"],
+  [0x2000, "SUBSECTIONS_VIA_SYMBOLS"],
+  [0x4000, "CANONICAL"],
   [0x8000, "WEAK_DEFINES"],
   [0x10000, "BINDS_TO_WEAK"],
   [0x20000, "ALLOW_STACK_EXECUTION"],
@@ -122,12 +153,17 @@ const MH_FLAGS: [number, string][] = [
   [0x80000, "SETUID_SAFE"],
   [0x100000, "NO_REEXPORTED_DYLIBS"],
   [0x200000, "PIE"],
+  [0x400000, "DEAD_STRIPPABLE_DYLIB"],
   [0x800000, "HAS_TLV_DESCRIPTORS"],
   [0x1000000, "NO_HEAP_EXECUTION"],
   [0x2000000, "APP_EXTENSION_SAFE"],
+  [0x4000000, "NLIST_OUTOFSYNC_WITH_DYLDINFO"],
+  [0x8000000, "SIM_SUPPORT"],
+  [0x10000000, "IMPLICIT_PAGEZERO"],
+  [0x80000000, "DYLIB_IN_CACHE"],
 ];
 const PLATFORM = [
-  "",
+  "unknown",
   "macos",
   "ios",
   "tvos",
@@ -140,7 +176,20 @@ const PLATFORM = [
   "driverkit",
   "visionos",
   "visionossimulator",
+  "firmware",
+  "sepos",
+  "macos_exclavecore",
+  "macos_exclavekit",
+  "ios_exclavecore",
+  "ios_exclavekit",
+  "tvos_exclavecore",
+  "tvos_exclavekit",
+  "watchos_exclavecore",
+  "watchos_exclavekit",
+  "visionos_exclavecore",
+  "visionos_exclavekit",
 ];
+const platformName = (v: number) => (v === 0xffffffff ? "any" : (PLATFORM[v] ?? `platform ${v}`));
 const CS_FLAGS: [number, string][] = [
   [0x1, "valid"],
   [0x2, "adhoc"],
@@ -154,6 +203,11 @@ const CS_FLAGS: [number, string][] = [
   [0x10000, "runtime"],
   [0x20000, "linker-signed"],
 ];
+/** The names of the bits set in `v`, then what is left without a name as one hex number. */
+function flagNames(v: number, names: readonly [number, string][]): string[] {
+  const rest = names.reduce((left, [bit]) => left & ~bit, v) >>> 0;
+  return [...names.filter(([bit]) => v & bit).map(([, n]) => n), ...(rest ? [`0x${rest.toString(16)}`] : [])];
+}
 const HASH = ["none", "sha1", "sha256", "sha256-truncated", "sha384"];
 const BLOB: Record<number, string> = {
   0: "CodeDirectory",
@@ -179,12 +233,14 @@ function hashOf(type: number, data: Uint8Array): Buffer | null {
 
 /** Digest length by hash type; a CodeDirectory's own hash size must agree. */
 const HASH_SIZE: Record<number, number> = { 1: 20, 2: 32, 3: 20, 4: 48 };
-/** Most load commands read (core's reader has the same bound). */
+/** Most load commands read. */
 const COMMAND_CAP = 8192;
 /** Bytes of each command's fixed fields, for the commands whose fields are read. */
 const COMMAND_SIZE: Record<number, number> = {
   1: 24,
   2: 24,
+  4: 16,
+  5: 16,
   12: 24,
   13: 24,
   14: 12,
@@ -217,6 +273,45 @@ const COMMAND_SIZE: Record<number, number> = {
   2147483699: 16,
   2147483700: 16,
 };
+
+/** The commands that are 32-bit numbers and nothing else: their fields, as mach-o/loader.h names them. */
+const NUMBERS: Record<number, readonly string[]> = {
+  11: "ilocalsym nlocalsym iextdefsym nextdefsym iundefsym nundefsym tocoff ntoc modtaboff nmodtab extrefsymoff nextrefsyms indirectsymoff nindirectsyms extreloff nextrel locreloff nlocrel".split(
+    " ",
+  ),
+  22: ["offset", "nhints"],
+  54: ["dataoff", "datasize"],
+  55: ["dataoff", "datasize"],
+  56: ["dataoff", "datasize"],
+};
+/** The commands that are one text: LC_SUB_FRAMEWORK, LC_SUB_UMBRELLA, LC_SUB_CLIENT, LC_SUB_LIBRARY and
+ * LC_TARGET_TRIPLE. */
+const TEXTS: Record<number, string> = {
+  18: "umbrella",
+  19: "subUmbrella",
+  20: "client",
+  21: "subLibrary",
+  57: "triple",
+};
+/** Bytes of the fixed fields of the other commands read by default: LC_ROUTINES, LC_PREBIND_CKSUM,
+ * LC_ROUTINES_64, LC_LINKER_OPTION, LC_NOTE and LC_FILESET_ENTRY. */
+const MORE_SIZES: Record<number, number> = { 17: 40, 23: 12, 26: 72, 45: 12, 49: 40, 2147483701: 32 };
+const fixedSize = (cmd: number) =>
+  COMMAND_SIZE[cmd] ?? MORE_SIZES[cmd] ?? (NUMBERS[cmd] ? 8 + 4 * NUMBERS[cmd].length : TEXTS[cmd] ? 12 : 0);
+/** Most strings listed of one LC_LINKER_OPTION. */
+const OPTION_CAP = 64;
+/** Most commands named in the note on those whose fields are not read. */
+const NAMED_CAP = 20;
+
+/** A library command with this in the place of the time stamp is a dylib_use_command (macOS 15): flags
+ * follow the versions, and then the name. */
+const DYLIB_USE_MARKER = 0x1a741800;
+const DYLIB_USE = ["weak-link", "reexport", "upward", "delayed-init"];
+/** The names of the bits set, and what is left over as one hex number. */
+function useFlags(v: number): string {
+  const rest = Math.floor(v / 2 ** DYLIB_USE.length) * 2 ** DYLIB_USE.length;
+  return [...DYLIB_USE.filter((_, i) => v & (1 << i)), ...(rest ? [`0x${rest.toString(16)}`] : [])].join(",") || "none";
+}
 
 /** How many of a CodeDirectory's page hashes match the slice's bytes, over the pages that both the
  * slice and the directory's hash array hold, and why the others were not checked. */
@@ -351,7 +446,7 @@ function signature(slice: Uint8Array, at: number, size: number, notes: string[])
     cs.codeDirectories.push({
       slot: type,
       version: `0x${version.toString(16)}`,
-      flags: CS_FLAGS.filter(([bit]) => flags & bit).map(([, n]) => n),
+      flags: flagNames(flags, CS_FLAGS),
       identifier: names.at(identOffset),
       team: teamOffset ? names.at(teamOffset) : null,
       hashType: HASH[hashType] ?? `type ${hashType}`,
@@ -381,7 +476,12 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
   if (!le && !is64 && magic !== 0xfeedface) return null;
   const d = be;
   const u32 = (o: number) => d.getUint32(o, le);
-  const u64 = (o: number) => Number(d.getBigUint64(o, le));
+  const hex64 = (o: number) => `0x${d.getBigUint64(o, le).toString(16)}`;
+  /** A 64-bit number, as hex text where a JavaScript number would round it. */
+  const u64 = (o: number) => {
+    const v = d.getBigUint64(o, le);
+    return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : hex64(o);
+  };
   const ncmds = u32(16);
   const sizeofcmds = u32(20);
   const flags = u32(24);
@@ -391,9 +491,27 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
     while (e < end && e < b.length && b[e] !== 0) e++;
     return new TextDecoder().decode(b.subarray(o, e));
   };
+  /** Where the text at `o` ends: at its NUL, or else at `end`. */
+  const nul = (o: number, end: number) => {
+    const length = b.subarray(o, end).indexOf(0);
+    return length < 0 ? end : o + length;
+  };
+  let badTexts = 0;
+  /** The text of a load command at `o`, at most NAME_CAP bytes of it. */
+  const textAt = (o: number, end: number) => {
+    const e = nul(o, end);
+    if (e < end && e - o <= NAME_CAP) return str(o, e);
+    badTexts++;
+    let cut = Math.min(e, o + NAME_CAP);
+    while (cut < e && cut > o && (b[cut]! & 0xc0) === 0x80) cut--; // not in the middle of a character
+    return str(o, cut);
+  };
   const loadCommands: LoadCommand[] = [];
+  const threads: string[] = []; // what of the thread commands could not be read
   let signatureAt: { off: number; size: number } | null = null;
   let short = 0;
+  let options = 0; // strings of linker options that are not listed
+  const unread = new Set<string>(); // the commands whose fields are not read
   let o = is64 ? 32 : 28;
   const limit = Math.min(b.length, o + sizeofcmds);
   for (let i = 0; i < ncmds; i++) {
@@ -414,35 +532,56 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
     const name = LC[cmd] ?? `0x${cmd.toString(16)}`;
     const f: Record<string, string | number> = {};
     const end = o + cmdsize;
-    if (cmdsize < (COMMAND_SIZE[cmd] ?? 0)) {
+    if (cmdsize < fixedSize(cmd)) {
       short++;
       loadCommands.push({ index: i, cmd: name, cmdsize, fields: f });
       o = end;
       continue;
     }
+    const start = o;
+    /** The text whose offset in the command is the number at `at`: after the fixed fields, up to a NUL. */
+    const text = (at: number) => {
+      const from = start + u32(at);
+      if (from >= start + fixedSize(cmd) && from < end) return textAt(from, end);
+      badTexts++;
+      return "";
+    };
     switch (cmd) {
       case 0x1:
       case 0x19:
         f.segname = str(o + 8, o + 24);
         break;
+      case 0x4:
+      case 0x5: {
+        const t = threadOf(d, o, end, le);
+        f.flavor = t.flavors.join(",");
+        if (t.pc !== null) f.pc = `0x${t.pc.toString(16)}`;
+        if (t.unread) threads.push(t.unread);
+        if (t.states > t.flavors.length)
+          threads.push(`${name} has ${t.states} states, of which the first ${t.flavors.length} are named`);
+        break;
+      }
       case 0xc:
       case 0xd:
       case 0x20:
       case 0x80000018:
       case 0x8000001f:
-      case 0x80000023:
-        f.name = str(o + u32(o + 8), end);
-        f.timestamp = u32(o + 12);
+      case 0x80000023: {
+        const use = (cmd === 0xc || cmd === 0x80000018) && u32(o + 12) === DYLIB_USE_MARKER && u32(o + 8) >= 28;
+        f.name = text(o + 8);
+        if (!use) f.timestamp = u32(o + 12);
         f.currentVersion = xyz(u32(o + 16));
         f.compatibilityVersion = xyz(u32(o + 20));
+        if (use && cmdsize >= 28) f.flags = useFlags(u32(o + 24));
         break;
+      }
       case 0xe:
       case 0xf:
       case 0x27:
-        f.name = str(o + u32(o + 8), end);
+        f.name = text(o + 8);
         break;
       case 0x8000001c:
-        f.path = str(o + u32(o + 8), end);
+        f.path = text(o + 8);
         break;
       case 0x1b: {
         const h = Buffer.from(b.subarray(o + 8, o + 24))
@@ -452,7 +591,7 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
         break;
       }
       case 0x32: {
-        f.platform = PLATFORM[u32(o + 8)] ?? `platform ${u32(o + 8)}`;
+        f.platform = platformName(u32(o + 8));
         f.minos = xyz(u32(o + 12));
         f.sdk = xyz(u32(o + 16));
         const ntools = u32(o + 20);
@@ -514,7 +653,50 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
         f.cryptsize = u32(o + 12);
         f.cryptid = u32(o + 16);
         break;
+      case 0x11:
+        f.initAddress = `0x${u32(o + 8).toString(16)}`;
+        f.initModule = u32(o + 12);
+        for (let r = 1; r <= 6; r++) f[`reserved${r}`] = u32(o + 12 + r * 4);
+        break;
+      case 0x1a:
+        f.initAddress = hex64(o + 8);
+        f.initModule = u64(o + 16);
+        for (let r = 1; r <= 6; r++) f[`reserved${r}`] = u64(o + 16 + r * 8);
+        break;
+      case 0x17:
+        f.cksum = `0x${u32(o + 8).toString(16)}`;
+        break;
+      case 0x2d: {
+        const count = u32(o + 8);
+        f.count = count;
+        let n = 0;
+        for (let at = o + 12; n < Math.min(count, OPTION_CAP); n++) {
+          const e = nul(at, end);
+          if (e === end) break;
+          f[`option${n}`] = textAt(at, end);
+          at = e + 1;
+        }
+        options += count - n;
+        break;
+      }
+      case 0x31:
+        f.dataOwner = str(o + 8, o + 24);
+        f.offset = u64(o + 24);
+        f.size = u64(o + 32);
+        break;
+      case 0x80000035:
+        f.vmaddr = hex64(o + 8);
+        f.fileoff = u64(o + 16);
+        f.entryId = text(o + 24);
+        f.reserved = u32(o + 28);
+        break;
       default:
+        if (TEXTS[cmd]) f[TEXTS[cmd]] = text(o + 8);
+        else if (NUMBERS[cmd])
+          NUMBERS[cmd].forEach((field, k) => {
+            f[field] = u32(o + 8 + k * 4);
+          });
+        else unread.add(name);
         break;
     }
     loadCommands.push({ index: i, cmd: name, cmdsize, fields: f });
@@ -522,14 +704,26 @@ export function machoDetail(b: Uint8Array, arch: string, base: number): MachoDet
   }
   if (o - (is64 ? 32 : 28) !== sizeofcmds && !notes.length)
     notes.push(`the load commands take ${o - (is64 ? 32 : 28)} bytes; the header says ${sizeofcmds}`);
+  if (badTexts)
+    notes.push(
+      `${badTexts} texts of load commands are not whole: they start outside the part of their command that can hold text, do not end in it, or are longer than ${NAME_CAP} bytes`,
+    );
+  if (options)
+    notes.push(`${options} linker options are not listed: more than ${OPTION_CAP} in one command, or not in it`);
+  if (unread.size) {
+    const more = unread.size - NAMED_CAP;
+    const named = [...unread].slice(0, NAMED_CAP).join(", ");
+    notes.push(`the fields of ${named}${more > 0 ? ` and ${more} other commands` : ""} are not read`);
+  }
   if (short) notes.push(`${short} load commands are too short to hold their fields, which could not be read`);
+  notes.push(...capNotes(threads));
   const sig = signatureAt as { off: number; size: number } | null;
   return {
     arch,
     base,
     header: {
-      filetype: FILETYPE[filetype] ?? `0x${filetype.toString(16)}`,
-      flags: MH_FLAGS.filter(([bit]) => flags & bit).map(([, n]) => n),
+      filetype: FILETYPE[filetype] || `0x${filetype.toString(16)}`,
+      flags: flagNames(flags, MH_FLAGS),
       ncmds,
       sizeofcmds,
     },

@@ -28,15 +28,22 @@ sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses 
 
 ## Known limits of 0.1.0
 - **Not yet used for real.** Nobody has used it in a live Claude session on a Mac, or by hand on
-  Windows; the user's first run will be the first. When this was written, CI had not run on it
-  and known wrong answers were still being fixed: function addresses in programs built with Go 1.26 or
-  later, functions in object files (`.o`), and rarer cases. The version number 0.1.0 waits for those
-  fixes (M6 in `EXECUTION-STATE.md`, **Active**).
+  Windows; the user's first run will be the first. While it was built, its answers about ordinary
+  files were compared with independent tools: 300 Linux programs and libraries with GNU's `readelf`,
+  25 Windows files (18 of them from two npm packages, 7 small test programs) with `pefile`, and 364
+  files on a Mac with an Apple chip and 324 on an Intel Mac, most of them macOS's own programs, with
+  Apple's tools. The function addresses of 15 Go programs, and of a small one built with nine versions
+  of Go, were compared with Go's own `nm`. What this found wrong is fixed, except what
+  `EXECUTION-STATE.md` lists under **Open follow-ups**.
 - **"Partial" is common.** It means that part of the file was not read or not listed, and
   `limitations` says which part. Often it is harmless: `inventory.native` shows 200 names per list
-  unless asked for more, so about a quarter of real Linux programs and libraries come out partial (of
+  unless asked for more, so about one in six real Linux programs and libraries comes out partial (of
   programs alone, about one in seven). In lists of over 100,000 names (10,000 for WebAssembly), the
-  200 shown may not be the first in the alphabet.
+  200 shown may not be the first in the alphabet. Function lists and overviews are also partial for
+  files with a function table that reax does not read there: many macOS object files (`.o`), where it
+  lists the functions that have a symbol, without sizes, but does not read the unwind table; stripped
+  Go programs for Linux and macOS, where the Go functions are not listed (`inventory.go` lists them);
+  and stripped Linux files that keep a compressed symbol table (`.gnu_debugdata`).
 - **Very large programs are slow.** For a 127 MB program on a busy machine, storing its symbols took
   81 seconds and listing its strings 34.
 - **A running question can't be stopped early,** and other questions wait for it.
@@ -78,9 +85,9 @@ sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses 
 | **Results over 1 MiB** | The user gets an error instead of a partial answer | `applyBudget`, or paging, below | Every operation returns something useful for a large file |
 | **Cancelling** | Cancelling a slow read does nothing until it ends, and other calls wait | Moving reads to worker threads or child processes; the daemon as built blocks in the same way | Any operation stops soon after it is cancelled |
 
-- **Tool list size:** 15,955 of 16,384 bytes with 21 tools, measured 2026-12-24 (the limit is in
-  `src/mcp/catalog.ts`). An average tool takes about 760 bytes and 429 are left, so **the next new
-  tool probably does not fit**. The choices are shorter descriptions, fewer tools with an
+- **Tool list size:** 16,262 of 16,384 bytes with 21 tools, measured 2026-12-25 (the limit is in
+  `src/mcp/catalog.ts`). An average tool takes about 770 bytes and 122 are left, so **the next new
+  tool does not fit**. The choices are shorter descriptions, fewer tools with an
   `operation` argument, or a larger limit. Settle it before MOB or COD adds tools (D-57 says to
   reopen the question at this point).
 - **Refused results:** only lists that page are shortened. `inventory.overview`, `segments`, `notes`,
@@ -244,7 +251,7 @@ check that a download is genuine. No tag, release or publish happens without the
 | Licence | None; all rights reserved, by the user's decision of 2026-10-31 (plan section 0) | **The user's.** Without a licence, others have no permission to use it |
 | Public or private | The repository is public; the npm packages are marked private | **The user's:** npm (under another name: `reax` is taken there), tarballs or neither |
 | Version policy | The plan says semantic versions and no breaking change in a patch | Write it down, with what counts as breaking, a changelog and a support period |
-| Packaging | reax and core are packed as two tarballs, and a test installs them (first CI run pending) | One documented way to install and update; publish core or bundle it |
+| Packaging | reax and core are packed as two tarballs, and a test in CI installs them on Linux, macOS and Windows | One documented way to install and update; publish core or bundle it |
 | Signing and attestation | None | A release workflow that records where each file was built, tested as a dry run first |
 | Parts list (SBOM) | Assay's CI makes one that includes reax | One for reax itself |
 

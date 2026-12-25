@@ -5,33 +5,42 @@
 // every call (never cached, never from an argument or the environment), refuses files another user
 // could read or write, and connects only to a Unix socket, a named pipe or a loopback address.
 import { connect, type Socket } from "node:net";
-import { CoreError, type FailureCode } from "@re4exa/core/errors";
+import { CoreError, type FailureCode, isCoreError } from "@re4exa/core/errors";
 import { type Endpoint, readEndpoint } from "./paths.ts";
-import { encode, FrameReader, type Method, PROTOCOL_VERSION, parseFrame } from "./protocol.ts";
+import { encode, type Method, PROTOCOL_VERSION, parseFrame, replyReader } from "./protocol.ts";
 import { readToken } from "./token.ts";
 
 export const CALL_TIMEOUT_MS = 5000;
 const MAX_FRAMES_PENDING = 16;
 
+/** Why a call ends when the client stops waiting for the daemon. */
+const noAnswer = () =>
+  Object.assign(
+    new Error("the daemon did not answer in time; a job that it is running goes on, and `reax daemon jobs` shows it"),
+    { code: "ETIMEDOUT" },
+  );
+
 /** A connected socket that hands out the daemon's frames one at a time. */
 class Conn {
   readonly #sock: Socket;
-  readonly #reader = new FrameReader();
+  readonly #reader = replyReader();
   #frames: Record<string, unknown>[] = [];
   #waiters: ((f: Record<string, unknown> | null) => void)[] = [];
   #closed = false;
 
   constructor(sock: Socket) {
     this.#sock = sock;
+    const take = (f: Record<string, unknown>) => {
+      const w = this.#waiters.shift();
+      if (w) w(f);
+      else if (this.#frames.length < MAX_FRAMES_PENDING) this.#frames.push(f);
+    };
     sock.on("data", (chunk: Buffer) => {
       try {
-        for (const line of this.#reader.push(chunk)) {
-          const f = parseFrame(line);
-          const w = this.#waiters.shift();
-          if (w) w(f);
-          else if (this.#frames.length < MAX_FRAMES_PENDING) this.#frames.push(f);
-        }
-      } catch {
+        for (const line of this.#reader.push(chunk)) take(parseFrame(line));
+      } catch (e) {
+        // a reply over the limit answers its request with that error; one that is not JSON is no daemon's
+        if (isCoreError(e, "result_too_large")) take({ ok: false, error: e.toJSON() });
         sock.destroy();
       }
     });
@@ -64,7 +73,7 @@ export function open(ep: Endpoint, timeoutMs: number): Promise<Conn> {
     const sock = ep.transport === "tcp" ? connect({ host: ep.host, port: ep.port }) : connect(ep.path);
     const timer = setTimeout(() => {
       sock.destroy();
-      reject(Object.assign(new Error("connect timed out"), { code: "ETIMEDOUT" }));
+      reject(noAnswer());
     }, timeoutMs);
     sock.once("connect", () => {
       clearTimeout(timer);
@@ -88,21 +97,22 @@ function withDeadline<T>(p: Promise<T>, ms: number, onTimeout: () => void): Prom
   const t = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       onTimeout();
-      reject(Object.assign(new Error("the daemon did not answer in time"), { code: "ETIMEDOUT" }));
+      reject(noAnswer());
     }, ms);
   });
   return Promise.race([p, t]).finally(() => clearTimeout(timer));
 }
 
 function failure(frame: Record<string, unknown> | null, fallback: FailureCode): CoreError {
-  const err = (frame?.error ?? null) as { code?: string; detail?: unknown } | null;
+  const err = (frame?.error ?? null) as { code?: string; message?: unknown; detail?: unknown } | null;
   const code = typeof err?.code === "string" ? err.code : fallback;
   const detail =
     typeof err?.detail === "object" && err.detail !== null && !Array.isArray(err.detail)
       ? (err.detail as Record<string, unknown>)
       : undefined;
   try {
-    return new CoreError(code as FailureCode, detail);
+    // the code's own message when the daemon sends none
+    return new CoreError(code as FailureCode, detail, typeof err?.message === "string" ? err.message : undefined);
   } catch {
     return new CoreError(fallback);
   }

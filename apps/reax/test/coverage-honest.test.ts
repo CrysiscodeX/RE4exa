@@ -10,7 +10,9 @@ import { test } from "node:test";
 import { deflateSync } from "node:zlib";
 import { isCoreError } from "@re4exa/core/errors";
 import { createProbeEngine } from "@re4exa/core/probes/engine";
+import { makeWasm } from "@re4exa/core/testing/gen";
 import { openTemp } from "@re4exa/core/testing/helpers";
+import { FACTS_ELF, FACTS_MACHO, OBJECT_FIXTURE, SLICES_FIXTURE } from "../scripts/extra-fixtures.ts";
 import { reaxProbes } from "../src/ops/probes.ts";
 import { OPERATIONS, runOperation } from "../src/ops/registry.ts";
 import { closePm } from "../src/pm/db.ts";
@@ -33,6 +35,18 @@ const DLL = "lib-x86_64-windows-gnu-s.dll";
 const ELF = "hello-x86_64-linux-gnu.2.28-g";
 const MACHO = "hello-aarch64-macos-g";
 const NOWHERE = 0x7ffffff0;
+/** Files with a table of functions that is not read (unread-tables.test.ts). */
+const UNREAD = [
+  "go-hello-x86_64-linux",
+  "hello-aarch64-macos-g",
+  "hello-aarch64-macos-s",
+  "hello-universal-macos-s",
+  "hello-x86_64-macos-g",
+  "hello-x86_64-macos-s",
+  "lib-aarch64-macos-s.dylib",
+  FACTS_MACHO,
+  SLICES_FIXTURE,
+];
 /** The operations that read the same symbol slices. */
 const SLICE_OPS = ["inventory.overview", "inventory.symbols", "inventory.procedures"];
 
@@ -112,7 +126,9 @@ const noDelay = () =>
     b.writeUInt32LE(64, pe(b).dir(13) + 4);
   });
 
-test("[+RX-1/coverage-overview] an intact file is complete in overview, symbols and procedures, stripped or not", async () => {
+const GO_TABLE = "the Go function table also has function starts and was not read here: use inventory.go";
+
+test("[+RX-1/coverage-overview] an intact file whose tables are all read is complete in overview, symbols and procedures, stripped or not", async () => {
   let stripped = 0;
   let n = 0;
   for (const { dir, f } of FIXTURES)
@@ -124,7 +140,19 @@ test("[+RX-1/coverage-overview] an intact file is complete in overview, symbols 
         assert.ok(isCoreError(e, "bad_request"), `${op} ${f}: ${(e as Error).message}`);
         continue; // a model file or an archive
       }
-      assert.equal(r.coverage, "complete", `${op} ${f}: ${r.limitations.join("; ")}`);
+      // the Go programs for Windows have a function table that is not read here, and one of them a COFF symbol
+      // table, which is not read yet, and the ELF object files have an unwind table that needs the linker
+      // (object-files.test.ts); these results say so
+      const unread = f.startsWith("go-") && f.endsWith(".exe") ? [GO_TABLE] : [];
+      if (f === "go-symtab-x86_64-windows.exe") unread.unshift("the COFF symbol table (1988 entries) is not read yet");
+      if (unread.length) assert.deepEqual(r.limitations, unread, `${op} ${f}`);
+      // an object file of macOS has no exports trie, so inventory.native lists no exports of it and says so
+      // (native-records.test.ts); these operations show no list of exports
+      const untried = r.limitations.filter((l) => l.endsWith("without an exports trie are not listed"));
+      assert.equal(untried.length, 0, `${op} ${f}`);
+      const unlinked = f === OBJECT_FIXTURE || f === FACTS_ELF;
+      const want = unread.length || unlinked || UNREAD.includes(f) ? "partial" : "complete";
+      assert.equal(r.coverage, want, `${op} ${f}: ${r.limitations.join("; ")}`);
       if (r.limitations.some((l) => /stripped/.test(l))) stripped++;
       n++;
     }
@@ -220,6 +248,14 @@ test("[-RX-1/coverage-overview] a declared table that was not read makes overvie
         assert.equal(r.coverage, "partial", `${op}: ${what}`);
         assert.match(r.limitations.join("\n"), note, `${op}: ${what}`);
       }
+    // of these tables inventory.native reads those of libraries, exports and imports
+    let native = 0;
+    for (const [what, b] of cases) {
+      const functions = /\.pdata|COFF|\.symtab|\.eh_frame|function starts/.test(what);
+      assert.equal((await run("inventory.native", b)).coverage, functions ? "complete" : "partial", what);
+      if (!functions) native++;
+    }
+    assert.deepEqual([native, cases.length], [8, 16]);
     // no procedures found, and no claim that there are none
     for (const b of [arm64(), noPdata()]) {
       const r = await run("inventory.overview", b);
@@ -745,7 +781,7 @@ test("[-RX-1/coverage-overview] a safetensors header that repeats a name in one 
   });
 });
 
-test("[-RX-1/coverage-overview] a cargo-auditable document that repeats a name in one object, or holds a field that is not text, is partial, whole or cut", async () => {
+test("[-RX-1/coverage-overview] a cargo-auditable document that repeats a name in one object, whole or cut, is partial, and so is a whole one whose source is 200,000 nested lists and not text", async () => {
   const p = '"name":"b","version":"1.0.0","source":"local"';
   const rust = (doc: string) => sharedElf({ n: 2, type: 1, entsize: 0, name: ".dep-v0", data: deflateSync(doc) });
   await withDir(async (run) => {
@@ -1003,5 +1039,49 @@ test("[-RX-1/note-amplification] an address's section is found by a sorted looku
     assert.equal(r.data.page.total, exports);
     assert.equal(r.data.items[0].section, `s${sections - 1}`);
     assert.ok(ms < 8000, `${Math.round(ms)} ms`);
+  });
+});
+
+test("[-RX-1/coverage-overview] no operation says complete about what is in a WebAssembly component, a file of another version or one that ends in its header: each says that the sections were not read, or refuses the file; only those that read bytes are complete", async () => {
+  const args: Record<string, Any> = {
+    "read.symbol": { name: "run" },
+    "read.address": { offset: 0 },
+    "search.bytes": { hex: "00 61" },
+  };
+  const bytes = ["identify.file", "read.bytes", "read.strings", "search.bytes"];
+  const own = ["go", "macho", "model", "notes", "pe", "resources"].map((x) => `inventory.${x}`);
+  // session.index stores nothing of such a file, so search.symbols has nothing to search
+  const refusing = [
+    ...own,
+    "inventory.native",
+    "inventory.overview",
+    "read.address",
+    "search.symbols",
+    "session.index",
+  ];
+  const module = Buffer.from(makeWasm());
+  const version = (...v: number[]) => Buffer.from([0, 0x61, 0x73, 0x6d, ...v]);
+  await withDir(async (run) => {
+    for (const [b, why] of [
+      // section 1 of a component is a whole module
+      [
+        Buffer.concat([version(0x0d, 0, 1, 0), Buffer.from([1, module.length]), module]),
+        "this is a WebAssembly component, not a core module: its sections were not read",
+      ],
+      [
+        Buffer.concat([version(2, 0, 0, 0), module.subarray(8)]),
+        "WebAssembly version 2, not 1: its sections were not read",
+      ],
+      [version(1, 0), "the file ends inside its 8-byte header"],
+    ] as const) {
+      const answers: Record<string, string[]> = { complete: [], refused: [] };
+      for (const op of OPERATIONS) {
+        const r = await attempt(() => run(op.name, b, args[op.name] ?? {}), op.name);
+        if (!r) answers.refused!.push(op.name);
+        else if (r.coverage === "complete") answers.complete!.push(op.name);
+        else assert.match(r.limitations[0]!, new RegExp(`^(wasm32: )?${why}$`), op.name);
+      }
+      assert.deepEqual([answers.complete!.sort(), answers.refused!.sort()], [bytes, refusing.sort()], why);
+    }
   });
 });

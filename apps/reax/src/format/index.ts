@@ -32,9 +32,21 @@ function meta(r: Rendered): Record<string, unknown> {
   return { operation: r.operation, coverage: r.coverage, limitations: r.limitations, ...rest };
 }
 
+/** Text and markdown print each control character except line feed and tab as \x1b and so on, and so does the
+ * message of a failure, because a terminal acts on it and can hide the lines around it; the other formats
+ * escape it in their strings. */
+export function visible(s: string): string {
+  return s.replace(/(?![\n\t])\p{Cc}/gu, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
+/** JSON.stringify, which leaves DEL and U+0080 to U+009F as they are, with those escaped too. */
+export function toJson(v: unknown, indent?: number): string {
+  return JSON.stringify(v, null, indent).replace(/[\u007f-\u009f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
+}
+
 function mdCell(v: unknown): string {
-  const s = v === null || v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v);
-  return s.replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r?\n/g, " ");
+  const s = v === null || v === undefined ? "" : typeof v === "string" ? v : toJson(v);
+  return visible(s.replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r?\n/g, " "));
 }
 
 function fence(body: string, lang: string): string {
@@ -58,21 +70,34 @@ export function markdown(r: Rendered): string {
     delete m.operation;
     delete m.coverage;
     delete m.limitations;
-    if (Object.keys(m).length) out.push("", fence(JSON.stringify(m, null, 1), "json"));
-  } else out.push(fence(JSON.stringify(r.data, null, 1), "json"));
+    if (Object.keys(m).length) out.push("", fence(toJson(m, 1), "json"));
+  } else out.push(fence(toJson(r.data, 1), "json"));
   return out.join("\n");
+}
+
+/** Text that can quote a name from a file, as one line: a name can hold a line break. */
+export function oneLine(s: string): string {
+  return visible(s).replaceAll("\n", "\\n");
+}
+
+/** The operation's text, after its limitations, one on each line: a token limit cuts the end. */
+function plain(r: Rendered): string {
+  const text = visible(r.text);
+  if (!r.limitations.length) return text;
+  const lines = r.limitations.map((l) => `- ${oneLine(l)}`);
+  return ["limitations:", ...lines, text].join("\n");
 }
 
 export function render(format: Format, r: Rendered): string {
   switch (format) {
     case "text":
-      return r.text;
+      return plain(r);
     case "json":
-      return JSON.stringify({ operation: r.operation, coverage: r.coverage, limitations: r.limitations, data: r.data });
+      return toJson({ operation: r.operation, coverage: r.coverage, limitations: r.limitations, data: r.data });
     case "jsonl": {
       const rows = items(r.data);
-      if (!rows) return JSON.stringify(meta(r));
-      return [JSON.stringify(meta(r)), ...rows.map((x) => JSON.stringify(x))].join("\n");
+      if (!rows) return toJson(meta(r));
+      return [toJson(meta(r)), ...rows.map((x) => toJson(x))].join("\n");
     }
     case "yaml":
       return toYaml({ operation: r.operation, coverage: r.coverage, limitations: r.limitations, data: r.data });

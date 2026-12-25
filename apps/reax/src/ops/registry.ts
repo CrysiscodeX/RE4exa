@@ -1,6 +1,8 @@
 // Every operation reax has, in one list. Generators (scripts/gen.ts) and the runner read only this.
+import { join } from "node:path";
 import { CoreError } from "@re4exa/core/errors";
 import "../errors.ts";
+import { PM_FILE, reaxHome } from "../pm/db.ts";
 import { readBytes, readStrings, searchBytesOp } from "./bytes.ts";
 import { inventoryGo, inventoryMacho, inventoryNotes, inventoryPe, inventoryResources } from "./formats.ts";
 import { inventorySegments, readAddress, readEntropy } from "./layout.ts";
@@ -140,12 +142,39 @@ export function applyBudget(name: string, r: OpResult, budget = RESPONSE_BUDGET)
   };
 }
 
+/** SQLite's results for a database file that the system did not let it open, read or write. */
+const SQLITE_REFUSED: Readonly<Record<number, string>> = {
+  8: "SQLITE_READONLY",
+  10: "SQLITE_IOERR",
+  13: "SQLITE_FULL",
+  14: "SQLITE_CANTOPEN",
+};
+
+/** A file operation that the system refused, as io_failed; any other error as it is. The message stays
+ * Node's, because core's probe engine passes on an error's message without its detail. */
+function withCode(e: unknown, ctx: OpContext): unknown {
+  if (!(e instanceof Error)) return e;
+  const { code, syscall, path, errcode } = e as NodeJS.ErrnoException & { errcode?: number };
+  if (typeof code !== "string") return e;
+  const detail = { errno: code, call: syscall, ...(path === undefined ? {} : { path }) };
+  if (typeof syscall === "string") return new CoreError("io_failed", detail, e.message);
+  // Node gives SQLite's number for the reason, but no system call and no path
+  const refused = code === "ERR_SQLITE_ERROR" ? SQLITE_REFUSED[(errcode ?? 0) & 0xff] : undefined;
+  if (refused === undefined) return e;
+  const db = join(reaxHome(ctx.home), PM_FILE);
+  return new CoreError("io_failed", { errno: refused, call: "sqlite", path: db }, e.message);
+}
+
 /** Run a resolved operation, its input checked and the caller's signal checked before it starts. The
  * result is as the operation returned it: the caller applies the budget. */
 export async function runUnbudgeted(op: Operation, args: unknown, ctx: OpContext): Promise<OpResult> {
   const checked = checkInput(op.name, op.input, args);
   ctx.signal?.throwIfAborted();
-  return op.run(ctx, checked);
+  try {
+    return await op.run(ctx, checked);
+  } catch (e) {
+    throw withCode(e, ctx);
+  }
 }
 
 /** runUnbudgeted, with the result within the budget. */

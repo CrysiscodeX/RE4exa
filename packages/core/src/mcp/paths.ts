@@ -1,7 +1,7 @@
 // Workspace path guard for the file tools. Resolves symlinks, so a link inside the workspace that
 // points outside it is refused, and refuses writes into `.git` (hooks there run later as the person).
 
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { CoreError } from "../errors.ts";
 import { pathNotFound } from "./suggest.ts";
@@ -42,7 +42,8 @@ export function resolveInWorkspace(
   const relLexical = inside(rootLexical, abs) ? relative(rootLexical, abs) : relative(root, abs);
   if (opts.write && isProtected(relLexical))
     throw new CoreError("path_outside_workspace", { path: p, why: "protected path (.git)" });
-  if (existsSync(abs) || isDanglingLink(abs)) {
+  const mustExist = opts.mustExist !== false && !opts.write;
+  if (exists(abs, mustExist) || isDanglingLink(abs, mustExist)) {
     if (opts.write && lstatSync(abs).isSymbolicLink())
       throw new CoreError("path_outside_workspace", { path: p, why: "refusing to write through a symlink" });
     let real: string;
@@ -57,7 +58,7 @@ export function resolveInWorkspace(
       throw new CoreError("path_outside_workspace", { path: p, why: "protected path (.git)" });
     return { abs: real, rel: slashed(relative(root, real)) || "." };
   }
-  if (opts.mustExist !== false && !opts.write) throw pathNotFound(root, p);
+  if (mustExist) throw pathNotFound(root, p);
   // New file: the deepest existing ancestor must resolve inside the workspace.
   let anc = dirname(abs);
   while (!existsSync(anc) && anc !== dirname(anc)) anc = dirname(anc);
@@ -71,10 +72,19 @@ export function resolveInWorkspace(
   return { abs: final, rel: slashed(relative(root, final)) };
 }
 
-function isDanglingLink(p: string): boolean {
+/** Whether `find` finds something. It is false for every error of the system, unless the path must exist: then only
+ * ENOENT and ENOTDIR mean that there is no such path, and any other error (EACCES in a folder that this user may not
+ * enter) is thrown, because it says why the path cannot be read. */
+function found(find: () => boolean, mustExist: boolean): boolean {
   try {
-    return lstatSync(p).isSymbolicLink();
-  } catch {
+    return find();
+  } catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    if (mustExist && code !== "ENOENT" && code !== "ENOTDIR") throw e;
     return false;
   }
 }
+
+const exists = (p: string, mustExist: boolean) => found(() => statSync(p) !== undefined, mustExist);
+
+const isDanglingLink = (p: string, mustExist: boolean) => found(() => lstatSync(p).isSymbolicLink(), mustExist);

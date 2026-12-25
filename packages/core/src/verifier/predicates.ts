@@ -113,7 +113,8 @@ export const PREDICATES: Record<string, PredicateSpec> = {
     },
     verified: "the library is in the static link list",
     refuted: "it is not (run-time dlopen/LoadLibrary is not covered by this predicate)",
-    unverifiable: "the file is not a supported native binary",
+    unverifiable:
+      "the list of libraries was capped or could not be read whole, or the file is not a supported native binary",
   },
   "native.arch": {
     predicate: "native.arch",
@@ -121,11 +122,15 @@ export const PREDICATES: Record<string, PredicateSpec> = {
     probes: ["file.identify", "elf.info", "pe.info", "macho.info", "wasm.info"],
     params: {
       path,
-      arch: { type: "string", required: true, doc: "architecture, e.g. x86_64, aarch64, x86 (amd64, arm64 accepted)" },
+      arch: {
+        type: "string",
+        required: true,
+        doc: "architecture, e.g. x86_64, aarch64, x86, arm (amd64, arm64 accepted); arm64e and x86_64h mean only that kind, armv7 and the like any 32-bit arm",
+      },
     },
     verified: "a slice is built for that architecture",
     refuted: "no slice is",
-    unverifiable: "the file is not a supported native binary",
+    unverifiable: "`arch` is no name this check knows, or the file is not a supported native binary",
   },
   "native.exports": {
     predicate: "native.exports",

@@ -9,9 +9,17 @@ import { test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
 import { runOperation } from "../src/ops/registry.ts";
 import { goBuildInfo } from "../src/readers/go.ts";
-import { addressToOffset, type LayoutSlice, layout, offsetFinder } from "../src/readers/layout.ts";
+import {
+  addressToOffset,
+  type LayoutSlice,
+  layout,
+  offsetFinder,
+  offsetToAddress,
+  type Region,
+} from "../src/readers/layout.ts";
 import { NAME_CAP, splitNotes } from "../src/readers/limits.ts";
 import { peResources } from "../src/readers/resources.ts";
+import { type MachoSegment, macho } from "./debug-only.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
 type Any = any;
@@ -140,14 +148,16 @@ function sectionsElf(n: number, size: bigint, type: number, table = Buffer.alloc
   return Buffer.concat([b, table]);
 }
 
-/** Runs `op` and checks that it takes less than `ms`, also when it fails: far more than it needs,
- * and far less than it took before the bound it tests. */
+/** Runs `op` and checks that it takes less than `ms` of processor time, to which a loaded machine
+ * adds little, also when it fails: far more than it needs, and far less than it took before the
+ * bound it tests. */
 async function prompt(ms: number, op: () => Promise<Result>): Promise<Result> {
-  const start = performance.now();
+  const start = process.cpuUsage();
   try {
     return await op();
   } finally {
-    const took = performance.now() - start;
+    const { user, system } = process.cpuUsage(start);
+    const took = (user + system) / 1000;
     assert.ok(took < ms, `${Math.round(took)} ms`);
   }
 }
@@ -185,7 +195,13 @@ test("[-RX-1/coverage-overview] inventory.native is partial, with a reason, wher
       [2, 1, NAME_CAP + 1, /import names: 2 are cut/],
     ] as const) {
       const r = await run("inventory.native", importing(f, d, l));
-      assert.deepEqual([r.data.slices[0].linksComplete, r.coverage], [false, "partial"], `${f} x ${d}, ${l}`);
+      const s = r.data.slices[0];
+      // each leaves functions or parts of their names out, and only the second a DLL
+      assert.deepEqual(
+        [s.linksComplete, s.imports.complete, r.coverage],
+        [d === 1, false, "partial"],
+        `${f} x ${d}, ${l}`,
+      );
       assert.match(r.limitations.join("\n"), note);
     }
     // a wasm module with more custom sections than core names
@@ -210,8 +226,12 @@ test("[-RX-1/note-amplification] the limitations an operation hides are counted 
       b.writeUInt32LE(v, i * 4);
     });
     b.writeUInt32LE(slice ? 0x1000007 : 0x100000c, 4);
+    b.writeUInt32LE(1, 32 + 48); // the segment has bytes in the file, and so have its sections, from byte 1 on
     b.writeUInt32LE(n, 32 + 64);
-    for (let i = 0; i < n; i++) b.writeBigUInt64LE((1n << 60n) + BigInt(slice * 1000 + i), 32 + 72 + i * 80 + 40);
+    for (let i = 0; i < n; i++) {
+      b.writeBigUInt64LE((1n << 60n) + BigInt(slice * 1000 + i), 32 + 72 + i * 80 + 40);
+      b.writeUInt32LE(1, 32 + 72 + i * 80 + 48);
+    }
     return b;
   };
   const fat = Buffer.alloc(4096 * 5);
@@ -232,11 +252,12 @@ test("[-RX-1/note-amplification] the limitations an operation hides are counted 
     assert.equal(all(await run("inventory.segments", fat)), 120);
     // and one limitation of each operation's own: sections past the end of the file
     assert.equal(all(await run("read.entropy", fat)), 121);
-    assert.equal(all(await run("inventory.overview", fat)), 122, "with the missing symbol table's note");
+    // the overview has that one too, and a note about each slice's missing symbol table
+    assert.equal(all(await run("inventory.overview", fat)), 123);
   });
 });
 
-test("[-RX-1/note-amplification] false Go headers cost nothing: a module text is read only after a Go version, and up to a limit", async () => {
+test("[-RX-1/note-amplification] false Go headers cost nothing: one module text is read, and up to a limit", async () => {
   // 12,000 headers, each of whose module text runs to the end of the file
   const one = Buffer.alloc(48);
   one.write("\xff Go buildinf:", 0, "latin1");
@@ -257,9 +278,10 @@ test("[-RX-1/note-amplification] false Go headers cost nothing: a module text is
     const pad = Buffer.alloc(16 - (b.length % 16));
     await prompt(3000, () => run("inventory.go", Buffer.concat([b, pad, Buffer.alloc(32 * 20_000, old)])));
   });
-  const text = (length: number) => {
+  const text = (length: number, version = "go1.22") => {
     const varint = [(length & 0x7f) | 0x80, ((length >> 7) & 0x7f) | 0x80, (length >> 14) & 0x7f];
-    return Buffer.concat([one.subarray(0, 32), Buffer.from("\x06go1.22", "latin1"), Buffer.from(varint)]);
+    const named = Buffer.from([version.length, ...Buffer.from(version, "latin1")]);
+    return Buffer.concat([one.subarray(0, 32), named, Buffer.from(varint)]);
   };
   const line = "path\texample.com/x\n";
   const unread: string[] = [];
@@ -268,6 +290,22 @@ test("[-RX-1/note-amplification] false Go headers cost nothing: a module text is
   const long = Buffer.concat([text(1_100_000), Buffer.from(line), Buffer.alloc(1_100_000, 0x61)]);
   assert.equal(goBuildInfo(long, null, unread)?.path, "example.com/x");
   assert.match(unread.join(), /the module information is 1100000 bytes; the first 1048576 were read/);
+  // of several texts, the one after the first Go version, or the first where none is named; within the same limit
+  const other = "path\texample.com/y\n";
+  const both = (version: string) =>
+    Buffer.concat([text(line.length, "unknown"), Buffer.from(line), text(other.length, version), Buffer.from(other)]);
+  const paths = ["go1.22", "unknown"].map((version) => goBuildInfo(both(version), null));
+  assert.deepEqual(
+    paths.map((x) => [x?.goVersion, x?.path]),
+    [
+      ["go1.22", "example.com/y"],
+      [null, "example.com/x"],
+    ],
+  );
+  const cut: string[] = [];
+  const unnamed = Buffer.concat([text(1_100_000, "unknown"), Buffer.from(line), Buffer.alloc(1_100_000, 0x61)]);
+  assert.equal(goBuildInfo(unnamed, null, cut)?.path, "example.com/x");
+  assert.deepEqual(cut, ["the module information is 1100000 bytes; the first 1048576 were read"]);
 });
 
 const DIR = 0x80000000;
@@ -403,6 +441,138 @@ test("[-RX-1/coverage-symbol] read.symbol gives the first 1,000 symbols of a nam
     for (let a = 0n; a < 55n; a++)
       assert.equal(find(a), addressToOffset(s, a).offset, JSON.stringify({ a: `${a}`, s }));
   }
+});
+
+/** Where a segment or section puts one of its addresses in the file. */
+function place(x: Region, v: bigint): number | null {
+  const from = Number(v - BigInt(x.addr!));
+  return x.offset !== null && from < x.fileSize ? x.offset + from : null;
+}
+
+/** Where an address is, by the rule and without regard to time: the first segment that has it loads it, and puts it at
+ * its own place, unless one of its sections, not a zero-filled one, starts where the two disagree; then only the bytes
+ * of its sections are in the file. In an ELF file the sections decide only when the file holds the bytes of no loaded
+ * section, notes not counted. */
+function byRule(s: LayoutSlice, a: bigint): { offset: number | null; region: Region | null; section: Region | null } {
+  const has = (x: Region) => a >= BigInt(x.addr!) && a < BigInt(x.addr!) + BigInt(x.size);
+  const region = s.segments.find(has) ?? null;
+  const loaded = s.sections.filter((x) => x.perms !== null);
+  const program = loaded.some((x) => x.kind !== "SHT_NOTE" && x.size > 0 && place(x, BigInt(x.addr!)) !== null);
+  const own = loaded.filter((x) => x.segment === null || (region && ["", x.segment].includes(region.name)));
+  const partly =
+    region !== null &&
+    !(region.kind === "PT_LOAD" && program) &&
+    own.some((x) => {
+      const v = BigInt(x.addr!);
+      const inside = v >= BigInt(region.addr!) && v < BigInt(region.addr!) + BigInt(region.size);
+      return x.size > 0 && x.kind !== "zerofill" && inside && place(region, v) !== place(x, v);
+    });
+  const holding = own.filter(has);
+  const kept = holding.find((x) => place(x, a) !== null);
+  const section = (partly && kept) || holding[0] || null;
+  if (!region) return { offset: null, region, section };
+  return { offset: partly ? (kept ? place(kept, a) : null) : place(region, a), region, section };
+}
+
+test("[+rea.tool/address_to_file_offset] in any table of segments and sections an address is where the rule puts it, and the lookup for many addresses and the way back from an offset agree", () => {
+  let x = 11;
+  const rnd = (n: number) => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    return Math.floor((x / 2 ** 32) * n);
+  };
+  let [partly, back] = [0, 0];
+  /** ELF: the addresses that a segment and a section put at different places, by which of them is right. */
+  const elf = { segment: 0, section: 0 };
+  for (let round = 0; round < 900; round++) {
+    const mach = rnd(2) > 0;
+    // an ELF file with only debug information has the bytes of notes and of what is not loaded, a program others too
+    const kinds = rnd(2) ? ["SHT_NOTE", "SHT_NOBITS"] : ["SHT_PROGBITS", "SHT_NOTE", "SHT_NOBITS"];
+    const names = ["__A", "__B", ""];
+    const region = (of: Partial<Region>): Region => {
+      const size = rnd(12);
+      const offset = rnd(4) ? rnd(60) : null;
+      const fileSize = offset === null ? 0 : size;
+      return { index: 0, segment: null, addr: `0x${rnd(40).toString(16)}`, size, offset, fileSize, ...of } as Region;
+    };
+    const segments = Array.from({ length: 1 + rnd(4) }, () => {
+      const [size, offset] = [rnd(24), rnd(4) ? rnd(60) : null];
+      const name = mach ? names[rnd(3)]! : "PT_LOAD";
+      const kind = mach ? "LC_SEGMENT_64" : "PT_LOAD";
+      return region({ name, kind, size, offset, fileSize: offset === null ? 0 : rnd(size + 1), perms: "r-x" });
+    });
+    const sections = Array.from({ length: rnd(7) }, () => {
+      const unloaded = !mach && rnd(6) === 0;
+      const kind = unloaded ? "SHT_PROGBITS" : mach ? (rnd(6) ? "regular" : "zerofill") : kinds[rnd(kinds.length)]!;
+      const zero = kind === "zerofill" || kind === "SHT_NOBITS";
+      const x = region({ name: `s${rnd(9)}`, kind, type: 0, flags: 2, perms: unloaded ? null : "r-x" });
+      // most lie as the first segment puts them, as in an ordinary program
+      const g = segments[0]!;
+      const from = Number(BigInt(x.addr!)) - Number(BigInt(g.addr!));
+      if (rnd(3) && from >= 0)
+        Object.assign(x, { offset: g.offset === null || from >= g.fileSize ? null : g.offset + from });
+      if (zero) x.offset = null;
+      return { ...x, fileSize: x.offset === null ? 0 : x.size, segment: mach ? names[rnd(3)]! : null };
+    });
+    const s = { segments, sections } as unknown as LayoutSlice;
+    const what = () => JSON.stringify(s);
+    const find = offsetFinder(s);
+    const at = new Set<number | null>();
+    for (let a = 0n; a < 70n; a++) {
+      const got = addressToOffset(s, a);
+      assert.deepEqual(got, byRule(s, a), `0x${a.toString(16)} in ${what()}`);
+      assert.equal(find(a), got.offset, `0x${a.toString(16)} in ${what()}`);
+      at.add(got.offset);
+      if (got.region && got.section && got.offset !== null && got.region.offset !== null)
+        if (got.offset !== got.region.offset + Number(a - BigInt(got.region.addr!))) partly++;
+      if (mach || !got.region || !got.section) continue;
+      const places = { segment: place(got.region, a), section: place(got.section, a) };
+      if (places.segment !== places.section) elf[got.offset === places.segment ? "segment" : "section"]++;
+    }
+    for (let o = 0; o < 90; o++) {
+      const got = offsetToAddress(s, o);
+      assert.equal(got.addr !== null, at.has(o), `file offset ${o} in ${what()}`);
+      if (got.addr === null) continue;
+      const there = addressToOffset(s, BigInt(got.addr));
+      assert.deepEqual([there.offset, there.region], [o, got.region], `file offset ${o} in ${what()}`);
+      back++;
+    }
+  }
+  assert.ok(partly > 300 && back > 3000, `${partly} addresses in kept sections, ${back} ways back`);
+  assert.ok(elf.segment > 300 && elf.section > 300, `in ELF tables ${JSON.stringify(elf)}`);
+});
+
+test("[-rea.tool/address_to_file_offset] 60,000 sections in 60,000 segments, apart or all over each other, are looked up promptly", async () => {
+  const N = 60_000;
+  // each segment with a section that lies elsewhere than the segment puts it
+  const apart = (name: (i: number) => string): MachoSegment[] =>
+    Array.from({ length: N }, (_, i) => {
+      const at = 0x1000 * (i + 1);
+      return [name(i), at, 0x1000, 0x100, 0x20, [["__eh_frame", at + 0x800, 0x20, 0x100 + (i % 7)]]];
+    });
+  // each around the one before it, with all the sections of those: the last of these lies elsewhere than all put it
+  const nested: MachoSegment[] = Array.from({ length: N }, (_, i) => {
+    const [at, offset] = [0x10000000 - i * 0x10, 0x100000 - i * 0x10];
+    return ["__TEXT", at, 0x20 * (i + 1), offset, 0x20 * (i + 1), [["__text", at, 0x10, i ? offset : 0x900]]];
+  });
+  await withDir(async (run) => {
+    for (const [what, segments, address, offset] of [
+      ["names of their own", apart((i) => `S${i}`), 0x1000 * N + 0x81f, 0x100 + ((N - 1) % 7) + 0x1f],
+      ["one name", apart(() => "__TEXT"), 0x1000 * N + 0x81f, 0x100 + ((N - 1) % 7) + 0x1f],
+      ["nested", nested, 0x10000000 - (N - 1) * 0x10, 0x100000 - (N - 1) * 0x10],
+    ] as const) {
+      const b = macho([...segments]);
+      const r = await prompt(4000, () => run("read.address", b, { address: `0x${address.toString(16)}` }));
+      assert.equal(r.data.offset, offset, what);
+      const s = layout(b, "macho")[0]!;
+      const start = process.cpuUsage();
+      const find = offsetFinder(s);
+      let found = 0;
+      for (const g of s.segments) if (find(BigInt(g.addr!) + 0x801n) !== null) found++;
+      const { user, system } = process.cpuUsage(start);
+      assert.ok(user + system < 4_000_000, `${what}: ${(user + system) / 1e6} s of processor time`);
+      assert.ok(found > N / 2, `${what}: ${found} found`);
+    }
+  });
 });
 
 test("[-RX-1/note-amplification] an exports trie and a wasm section list that multiply stay within a heap of 256 MB", () => {

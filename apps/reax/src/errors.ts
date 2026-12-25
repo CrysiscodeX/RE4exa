@@ -5,6 +5,7 @@ declare module "@re4exa/core/errors" {
   interface AppFailureCodes {
     target_too_large: true;
     operation_unknown: true;
+    io_failed: true;
     result_too_large: true;
     sandbox_unavailable: true;
     engine_unavailable: true;
@@ -40,6 +41,11 @@ export const REAX_FAILURE_MODES = defineFailureModes({
     retryable: false,
     message: "The target is larger than this operation reads",
     fix: "Use an operation that pages through the file, or raise the limit in configuration",
+  },
+  io_failed: {
+    retryable: false,
+    message: "The system refused a file operation that reax needed (detail.errno, detail.call, detail.path)",
+    fix: "For EACCES, EPERM, SQLITE_CANTOPEN or SQLITE_READONLY, check the permissions of the path in detail and of the folders above it. On a Mac, files in Documents, Desktop, Downloads or on another disk can also need the terminal to be allowed in System Settings, Privacy & Security, Files and Folders; or copy the file to another folder. Any other detail.errno names its own reason",
   },
   result_too_large: {
     retryable: false,

@@ -8,7 +8,8 @@ import type { Json } from "../evidence/jcs.ts";
 import type { ClaimRecord } from "../evidence/record.ts";
 import { type AgentClaim, caseClaims, type StoredClaim, setVerdict, type Verdict } from "../evidence/store.ts";
 import type { Kernel } from "../kernel/kernel.ts";
-import { normalizeArch } from "../probes/arch.ts";
+import { knownArch, normalizeArch, sliceArch } from "../probes/arch.ts";
+import type { NativeList } from "../probes/builtin/elf.ts";
 import { familiesOf } from "../probes/builtin/identify.ts";
 import { checkParams, normalizeParams, PREDICATES } from "./predicates.ts";
 
@@ -59,6 +60,11 @@ function obj(v: Json | undefined): Obj {
 
 function strs(v: Json | undefined): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** Whether a native probe read this list of a file, or of a Mach-O slice, whole. */
+function readWhole(o: Obj, list: NativeList): boolean {
+  return !o.error && !strs(o.incomplete).includes(list);
 }
 
 // Words that make a sentence state an absence. Matching is deliberately broad: a false match makes
@@ -231,17 +237,18 @@ export function createVerifier(opts: {
         const r = await probe(probeId, {});
         if (isOutcome(r)) return r;
         const res = obj(r.result);
+        const slices = probeId === "macho.info" ? ((res.slices as Json[] | undefined) ?? []).map(obj) : [res];
         const libs =
           probeId === "elf.info"
             ? strs(res.needed)
             : probeId === "pe.info"
               ? ((res.imports as Json[] | undefined) ?? []).map((i) => String(obj(i).dll))
-              : ((res.slices as Json[] | undefined) ?? []).flatMap((s) =>
-                  ((obj(s).dylibs as Json[] | undefined) ?? []).map((d) => String(obj(d).name)),
-                );
+              : slices.flatMap((s) => ((s.dylibs as Json[] | undefined) ?? []).map((d) => String(obj(d).name)));
         const lib = String(p.library);
         const hit = libs.find((l) => linksMatch(l, lib, probeId !== "elf.info"));
         if (hit) return out("verified", `links ${hit}`, r);
+        if (!slices.every((s) => readWhole(s, "links")))
+          return unv("the list of libraries was capped or could not be read whole", r);
         return out("refuted", `static link list: ${libs.join(", ") || "(none)"}`, r);
       }
       case "native.arch":
@@ -263,8 +270,7 @@ export function createVerifier(opts: {
         const r = await probe(probeId, {});
         if (isOutcome(r)) return r;
         const res = obj(r.result);
-        const n = (v: Json | undefined) => (typeof v === "number" ? v : 0);
-        const notes = strs(res.notes);
+        const declared = obj(res.declared);
         // Per slice: its architecture, its export names, and whether that list is the whole table.
         const slices: { arch: string; exports: string[]; complete: boolean }[] =
           probeId === "elf.info"
@@ -272,9 +278,7 @@ export function createVerifier(opts: {
                 {
                   arch: String(res.machine),
                   exports: strs(obj(res.exports).first),
-                  complete:
-                    strs(obj(res.exports).first).length === n(obj(res.exports).count) &&
-                    !notes.some((x) => /symbol/.test(x)),
+                  complete: readWhole(res, "exports"),
                 },
               ]
             : probeId === "pe.info"
@@ -282,9 +286,7 @@ export function createVerifier(opts: {
                   {
                     arch: String(res.machine),
                     exports: strs(obj(res.exports).names),
-                    complete:
-                      strs(obj(res.exports).names).length === n(obj(res.exports).count) &&
-                      !notes.some((x) => /^export/.test(x)),
+                    complete: readWhole(res, "exports"),
                   },
                 ]
               : probeId === "wasm.info"
@@ -292,7 +294,8 @@ export function createVerifier(opts: {
                     {
                       arch: "wasm32",
                       exports: ((res.exports as Json[] | undefined) ?? []).map((e) => String(obj(e).name)),
-                      complete: res.truncated !== true,
+                      // a limitation that is not a cut list's: part of the file was not read
+                      complete: !("exports" in declared) && r.limitations.length <= Object.keys(declared).length,
                     },
                   ]
                 : ((res.slices as Json[] | undefined) ?? []).map((s) => {
@@ -300,14 +303,20 @@ export function createVerifier(opts: {
                     return {
                       arch: String(so.cpu),
                       exports: strs(obj(so.exports).names),
-                      complete: obj(so.exports).complete === true && !so.error,
+                      complete: readWhole(so, "exports"),
                     };
                   });
         if (c.predicate === "native.arch") {
-          const want = normalizeArch(String(p.arch));
-          const archs = slices.map((s) => normalizeArch(s.arch));
-          if (archs.includes(want)) return out("verified", `built for ${want}`, r);
-          return out("refuted", `built for ${archs.join(", ") || "(no slices)"}`, r);
+          const want = sliceArch(String(p.arch));
+          const archs = slices.map((s) => sliceArch(s.arch));
+          // arm64e, x86_64h, armnt, riscv32 and riscv64 name one kind of code; any other name holds for every kind
+          const kind = want !== normalizeArch(want);
+          const has = archs.includes(want) ? want : kind ? undefined : archs.find((a) => normalizeArch(a) === want);
+          if (has) return out("verified", `built for ${has}`, r);
+          const built = `built for ${archs.join(", ") || "(no slices)"}`;
+          if (!knownArch(want))
+            return unv(`${JSON.stringify(p.arch)} is no architecture name this check knows; the file is ${built}`, r);
+          return out("refuted", `${built}${kind ? `, not for ${want}` : ""}`, r);
         }
         const bare = (x: string) => x.replace(/^_/, "");
         const want = bare(String(p.symbol));

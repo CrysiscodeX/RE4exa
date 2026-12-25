@@ -9,7 +9,7 @@ test (`test/ops.test.ts`) against the fixture corpus.
 
 What a file is: format, format families and MIME type, from its first 256 KiB and its name.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -47,7 +47,7 @@ Ledger rows: `leanrea/LEAN-C04`.
 
 One-call inventory of a native binary: per architecture slice, its kind, interpreter, own name (soname, DLL name or install name), linked libraries, exported and imported symbols, and language markers.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -84,7 +84,7 @@ Ledger rows: `rea.tool/list_architectures`, `rea.tool/inspect_native_exports`, `
 
 One call for a first look at a native binary: per slice its architecture, kind, entry point, links, how many sections, segments, symbols (defined and undefined) and procedures it has, and which sections look compressed or encrypted.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -108,7 +108,7 @@ Ledger rows: `rea.tool/binary_overview`.
 
 The layout of a native binary, per architecture slice: its segments and sections with virtual address, size, file offset, bytes in the file, permissions, type and flags.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -130,14 +130,14 @@ Ledger rows: `rea.tool/list_segments`, `rea.tool/inspect_binary_layout`.
 
 ### `inventory.symbols`
 
-Every symbol a native binary names (ELF .symtab and .dynsym with versions, PE exports and imports, Mach-O nlist, wasm imports, exports and names): address, size, kind, binding, section and library. Filters by name, kind and defined or undefined; pages with offset and limit.
+The symbols a native binary names (ELF .symtab and .dynsym with versions, PE exports and imports, Mach-O nlist, wasm imports, exports and names): address, size, kind, binding, section and library. Filters by name, kind and defined or undefined; pages with offset and limit.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `path` | string (≤ 4096 chars) | yes |  | File path inside the workspace |
-| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary (its architecture); the first slice if omitted |
+| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted |
 | `search` | string (≤ 1024 chars) | no |  | Keep only names containing this text |
 | `ignore_case` | boolean | no | `false` | Match search without regard to case |
 | `kind` | "any" \| "function" \| "object" \| "tls" \| "other" | no | `"any"` |  |
@@ -161,14 +161,14 @@ Ledger rows: `rea.tool/list_names`.
 
 ### `inventory.procedures`
 
-The procedures (functions) of a native binary with start address, size and name where known, merged from every table that records them: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.
+The procedures (functions) of a native binary with start address, size and name where known, merged from the tables reax reads: symbols, ELF .eh_frame, PE exports and .pdata, Mach-O nlist and function starts, wasm function bodies. Finds functions in stripped binaries. Filters by name; pages with offset and limit.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `path` | string (≤ 4096 chars) | yes |  | File path inside the workspace |
-| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary (its architecture); the first slice if omitted |
+| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted |
 | `search` | string (≤ 1024 chars) | no |  | Keep only names containing this text |
 | `ignore_case` | boolean | no | `false` | Match search without regard to case |
 | `offset` | integer (≥ 0) | no | `0` | first row to return (page.next continues) |
@@ -192,7 +192,7 @@ Ledger rows: `rea.tool/list_procedures`, `rea.tool/search_procedures`.
 
 The notes of an ELF file and what the well-known ones say: GNU build ID, ABI tag (OS and minimum kernel), the property note (x86 IBT/SHSTK and ISA level, AArch64 BTI/PAC), the Go build ID and FDO packaging metadata.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -216,7 +216,7 @@ Ledger rows: `rea.tool/inspect_elf_notes`.
 
 The resources of a PE file (type, name, language, size and file offset of each) and the contents agents ask about: version information (file and product version and every StringFileInfo value such as CompanyName and OriginalFilename), string tables and the application manifest.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -238,9 +238,9 @@ Ledger rows: `rea.tool/inspect_pe_resources`.
 
 ### `inventory.macho`
 
-A Mach-O file's header and every load command with its fields (linked dylibs with versions, rpaths, install name, UUID, platform and minimum OS, SDK, entry point, linkedit tables, encryption), per slice, and its code signature: identifier, team, flags such as adhoc and linker-signed, hash type, entitlements, and every page hash recomputed over the file.
+A Mach-O file's header and every load command with its fields (of a segment only its name: inventory.segments has the rest; linked dylibs with versions, rpaths, install name, UUID, platform and minimum OS, SDK, entry point, linkedit tables, encryption), per slice, and its code signature: identifier, team, flags such as adhoc and linker-signed, hash type, entitlements, and every page hash recomputed over the file.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -264,7 +264,7 @@ Ledger rows: `rea.tool/inspect_macho`, `rea.tool/inspect_signature`.
 
 A PE file's exploit mitigations and load configuration: ASLR, high-entropy ASLR, DEP, Control Flow Guard, SafeSEH and forced-integrity bits from the header, and the load configuration directory (security cookie, SEH handler table, CFG check and function table, guard flags, enclave and volatile metadata pointers).
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -288,7 +288,7 @@ Ledger rows: `rea.tool/inspect_pe_load_config`.
 
 The header of a GGUF or safetensors model file, whatever its size: format version, byte order, every metadata key with its value (long arrays such as a vocabulary as a length, the first elements and a sha256), the tensor table (name, shape, element type, offset, size) with a total parameter count and a count by quantisation type, and what is wrong with the file (tensors past its end, misaligned offsets). Filters tensors by name; pages with offset and limit.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -313,9 +313,9 @@ Ledger rows: `rea.tool/inspect_model_artifact`.
 
 ### `inventory.go`
 
-A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping. Functions filter by name and page with offset and limit.
+A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping, each with its address (entry; null, with a limitation, when the file does not tell it). Functions filter by name and page with offset and limit.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -340,9 +340,9 @@ Ledger rows: `rea.tool/inspect_go_binary`, `leanrea/LEAN-C21`, `leanrea/LEAN-C28
 
 ### `inventory.rust`
 
-A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
+A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -370,7 +370,7 @@ Ledger rows: `rea.tool/inspect_rust_binary`, `leanrea/LEAN-C29`, `leanrea/LEAN-T
 
 Printable strings in any file (ASCII and UTF-16LE, at any offset), with their file offsets; optionally only those containing a search text. Pages with offset and limit.
 
-Effect: read. Cost: medium. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: medium. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -401,7 +401,7 @@ Ledger rows: `rea.tool/list_strings`, `rea.tool/search_strings`.
 
 A slice of any file: `length` bytes from file offset `at`, as hex and a hexdump.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -427,7 +427,7 @@ Ledger rows: `rea.tool/read_bytes`, `leanrea/LEAN-C07`.
 
 Every file offset where a byte pattern occurs (hex with ?? wildcards, or text with optional ASCII case folding), overlapping matches included. Pages with offset and limit.
 
-Effect: read. Cost: medium. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: medium. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -454,16 +454,16 @@ Ledger rows: `rea.tool/search_bytes`.
 
 ### `read.address`
 
-Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it.
+Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it. In an ELF object file, where an address is an offset in a section, it names the sections that have it, 20 at most.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `path` | string (≤ 4096 chars) | yes |  | File path inside the workspace |
 | `address` | string (≤ 24 chars) | no |  | A virtual address, hex ("0x1000") or decimal |
 | `offset` | integer (≥ 0) | no |  | A file offset |
-| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary (its architecture); the first slice if omitted |
+| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted |
 
 Example: Where .text of a PE DLL starts in the file.
 
@@ -483,14 +483,14 @@ Ledger rows: `rea.tool/address_to_file_offset`.
 
 Look up a symbol or procedure: by name, its address, size, file offset and section; by address, the symbol and procedure that contain it and the offset into them.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `path` | string (≤ 4096 chars) | yes |  | File path inside the workspace |
 | `name` | string (≤ 4096 chars) | no |  | An exact symbol name |
 | `address` | string (≤ 24 chars) | no |  | A virtual address, hex ("0x1000") or decimal |
-| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary (its architecture); the first slice if omitted |
+| `arch` | string (≤ 32 chars) | no |  | Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted |
 
 Example: Where main is, and what a mid-function address belongs to.
 
@@ -510,7 +510,7 @@ Ledger rows: `rea.tool/address_name`, `rea.tool/procedure_address`, `rea.tool/pr
 
 Shannon entropy (bits per byte, 0 to 8) of any file: the whole file, each block of a fixed size, and for native binaries each section's bytes. High entropy suggests compressed or encrypted data. Blocks page with offset and limit.
 
-Effect: read. Cost: medium. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: medium. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -537,7 +537,7 @@ Ledger rows: `rea.tool/inspect_byte_entropy`.
 
 Read back the symbols session.index stored for a target (by path or digest), paged in the reader's order; with query, only those whose names contain the text (case-insensitive, 3 to 256 characters, matched literally; a query containing NUL is refused). Its coverage is about the stored rows; session.index's says whether the target was read whole.
 
-Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -565,7 +565,7 @@ Result includes:
 
 Store a target's symbols (inventory.symbols, every slice and page) in the program model, keyed by the SHA-256 of its bytes, for search.symbols. Indexing the same bytes again with the same reader is a no-op (reused).
 
-Effect: write. Cost: medium. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
+Effect: write. Cost: medium. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|

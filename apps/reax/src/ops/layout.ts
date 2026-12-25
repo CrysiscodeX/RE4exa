@@ -1,20 +1,24 @@
 // inventory.segments, read.address and read.entropy: where a binary's parts are, how its addresses
 // map to file offsets, and how random its bytes look.
 import { CoreError } from "@re4exa/core/errors";
+import { normalizeArch, sliceArch } from "@re4exa/core/probes/arch";
 import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
 import "../errors.ts";
 import {
   addressToOffset,
   entropy,
+  isObjectFile,
   LAYOUT_FORMATS,
   type LayoutSlice,
   layout,
   offsetToAddress,
   pastEnd,
+  type Region,
   sectionEntropy,
+  sectionsWith,
 } from "../readers/layout.ts";
-import { capNotes, prefixNotes } from "../readers/limits.ts";
+import { capNotes, prefixNotes, quote } from "../readers/limits.ts";
 import { pageStream, SCAN_CAP } from "./bytes.ts";
 import { ForwardReader, readHead, target } from "./file.ts";
 import { PAGE_INPUT } from "./page.ts";
@@ -22,13 +26,23 @@ import type { JsonSchema, OpContext, Operation, OpResult } from "./types.ts";
 
 const ALL = ["linux", "darwin", "win32"] as const;
 const PATH: JsonSchema = { type: "string", description: "File path inside the workspace", maxLength: 4096 };
-const ARCH: JsonSchema = {
+export const ARCH: JsonSchema = {
   type: "string",
   maxLength: 32,
-  description: "Which slice of a universal binary (its architecture); the first slice if omitted",
+  description: "Which slice of a universal binary, by its arch (arm64 is aarch64); the first slice if omitted",
 };
 
-function layoutOf(ctx: OpContext, path: unknown): { rel: string; abs: string; format: string; slices: LayoutSlice[] } {
+interface Loaded {
+  rel: string;
+  abs: string;
+  format: string;
+  size: number;
+  /** An ELF object file: an address is an offset in a section. */
+  object: boolean;
+  slices: LayoutSlice[];
+}
+
+function layoutOf(ctx: OpContext, path: unknown): Loaded {
   const t = target(ctx, path);
   const { bytes, size } = readHead(t.abs, NATIVE_CAP);
   const format = identifyBytes(bytes.subarray(0, IDENTIFY_HEAD), t.rel, size).format;
@@ -38,17 +52,81 @@ function layoutOf(ctx: OpContext, path: unknown): { rel: string; abs: string; fo
       why: `a native binary (ELF, PE, Mach-O or WebAssembly); this file is ${format}`,
     });
   try {
-    return { ...t, format, slices: layout(bytes, format) };
+    return { ...t, format, size, object: isObjectFile(bytes, format), slices: layout(bytes, format) };
   } catch (e) {
     throw new CoreError("bad_request", { field: "path", why: `its tables cannot be read: ${(e as Error).message}` });
   }
 }
 
-function pickSlice(slices: LayoutSlice[], arch: unknown): LayoutSlice {
+/** The slice an `arch` argument asks for: the one it names, in any spelling (arm64#2 is aarch64#2). When the file has
+ * no such slice, the first of the same architecture: arm64 and arm64e each find the only arm slice of a file, and the
+ * result's `arch` says which kind it is. A slice's name does not say which version of 32-bit arm code it holds: armv7
+ * and the like find the only slice of such code, and none where there are several. */
+export function pickSlice<T extends { arch: string }>(slices: readonly T[], arch: unknown): T {
   if (arch === undefined) return slices[0]!;
-  const s = slices.find((x) => x.arch === arch);
+  const [word = "", ...place] = String(arch).split("#");
+  const name = [sliceArch(word), ...place].join("#");
+  const version = sliceArch(word) === "arm" && word.trim().toLowerCase() !== "arm";
+  const arm = slices.filter((x) => normalizeArch(x.arch.split("#")[0]!) === "arm");
+  const s =
+    version && arm.length > 1
+      ? undefined
+      : (slices.find((x) => x.arch === name) ?? slices.find((x) => normalizeArch(x.arch) === normalizeArch(name)));
   if (!s) throw new CoreError("bad_request", { field: "arch", why: `one of ${slices.map((x) => x.arch).join(", ")}` });
   return s;
+}
+
+/** How many of the sections that have one address of an object file are named. */
+const PLACE_CAP = 20;
+
+/** read.address for an ELF object file, by address or (when that is null) by file offset. An address
+ * is an offset in a section there, so every loaded section that is longer has it: where several do,
+ * none is picked. */
+function inObject(l: Loaded, s: LayoutSlice, addr: bigint | null, from: number): OpResult {
+  const byAddress = addr !== null;
+  const asked = byAddress ? `0x${addr.toString(16)}` : `file offset ${from}`;
+  const found = byAddress
+    ? sectionsWith(s, addr)
+    : s.sections.filter((x) => x.offset !== null && from >= x.offset && from < x.offset + x.fileSize);
+  /** Where the address is in the file, if this section has bytes there. */
+  const offsetIn = (x: Region, at: bigint): number | null => {
+    if (x.offset === null || at >= BigInt(x.fileSize)) return null;
+    const o = x.offset + Number(at);
+    return o < l.size ? o : null;
+  };
+  const addressIn = (x: Region) => `0x${(from - x.offset!).toString(16)}`;
+  const describe = (x: Region) => {
+    if (!byAddress) return `${addressIn(x)} in it`;
+    const o = offsetIn(x, addr);
+    return o === null ? "no bytes in the file" : `file offset ${o}`;
+  };
+  const one = found.length === 1 ? found[0]! : null;
+  const offset = byAddress ? one && offsetIn(one, addr) : from;
+  const address = byAddress ? asked : one && addressIn(one);
+  const more = found.length - PLACE_CAP;
+  const several =
+    found.length > 1
+      ? `${byAddress ? `${asked} is an offset in a section, and ${found.length} sections have it` : `${asked} is in ${found.length} sections`}: ${found
+          .slice(0, PLACE_CAP)
+          .map((x) => `${quote(x.name)} (${describe(x)})`)
+          .join(", ")}${more > 0 ? `, and ${more} more` : ""}; none is picked`
+      : null;
+  let why: string | null = null;
+  if (several) why = `${found.length} sections have it`;
+  else if (!one) why = byAddress ? "no loaded section is that long" : "no section holds this offset";
+  else if (offset === null) why = `${quote(one.name)} has no bytes in the file there`;
+  const name = one?.name ?? null;
+  const answer = byAddress ? `file offset ${offset} (0x${offset?.toString(16)})` : address;
+  return {
+    data: { file: l.rel, arch: s.arch, address, offset, segment: name, section: name, why },
+    text: `${l.rel} ${s.arch}: ${several ?? `${asked} -> ${why ?? `${answer}, in ${name}`}`}`,
+    coverage: several || s.notes.length ? "partial" : "complete",
+    limitations: [
+      ...s.notes,
+      ...(several ? [several] : []),
+      `this is an object file: an address is an offset in its section${byAddress ? "; sections that are not loaded are left out" : ""}`,
+    ],
+  };
 }
 
 const regionLine = (g: LayoutSlice["sections"][number]) =>
@@ -75,7 +153,9 @@ export const inventorySegments: Operation = {
   covers: ["rea.tool/list_segments", "rea.tool/inspect_binary_layout"],
   async run(ctx, args): Promise<OpResult> {
     const l = layoutOf(ctx, args.path);
-    const limitations = capNotes(l.slices.flatMap((s) => prefixNotes(s.arch, s.notes)));
+    const limitations = capNotes(
+      l.slices.flatMap((s) => prefixNotes(s.arch, s.entryNote ? [...s.notes, s.entryNote] : s.notes)),
+    );
     const text = [
       `${l.rel}: ${l.format}, ${l.slices.length} slice${l.slices.length === 1 ? "" : "s"}`,
       ...l.slices.flatMap((s) => [
@@ -98,7 +178,7 @@ export const readAddress: Operation = {
   tool: "read",
   name: "read.address",
   summary:
-    "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it.",
+    "Map a virtual address to its file offset, or a file offset to its virtual address, through the segments that load the file, and name the section that holds it. In an ELF object file, where an address is an offset in a section, it names the sections that have it, 20 at most.",
   input: {
     type: "object",
     properties: {
@@ -135,6 +215,7 @@ export const readAddress: Operation = {
       if (!/^(0x[0-9a-fA-F]+|\d+)$/.test(a))
         throw new CoreError("bad_request", { field: "address", why: 'hex ("0x...") or decimal digits' });
       const addr = BigInt(a);
+      if (l.object) return inObject(l, s, addr, 0);
       const m = addressToOffset(s, addr);
       const why =
         m.region === null
@@ -158,6 +239,7 @@ export const readAddress: Operation = {
       };
     }
     const offset = args.offset as number;
+    if (l.object) return inObject(l, s, null, offset);
     const m = offsetToAddress(s, offset);
     const why = m.addr === null ? "no segment loads this offset" : null;
     return {

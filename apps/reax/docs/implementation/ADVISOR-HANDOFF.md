@@ -32,7 +32,7 @@ and where everything is. It holds no counts: take every number from the files na
 | A visual status page for the user | the reax Readiness Report artifact, https://claude.ai/artifact/TD5Qbswhj4bRPETfcJC5vf |
 
 ## The current direction
-- **Milestone:** the Mac first run, reax 0.1.0 (D-57). Its items M0 to M6, their review state and
+- **Milestone:** the Mac first run, reax 0.1.0 (D-57). Its items M0 to M7, their review state and
   how either side resumes are in `EXECUTION-STATE.md`, **Active**. Then the version commit, and stop
   for the user's own first run.
 - **Waiting for the user:** D-61, what may hold the 0.1.0 release.

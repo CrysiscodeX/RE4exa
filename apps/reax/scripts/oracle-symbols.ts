@@ -4,6 +4,11 @@
 // - Mach-O: llvm-nm -n per architecture; llvm-objdump --macho --private-headers for LC_MAIN;
 // - PE: llvm-readobj --coff-exports, --coff-imports and --unwind (.pdata), --file-headers;
 // - wasm: llvm-readobj --symbols and llvm-nm.
+// The keys of the fixtures about functions (bench/oracle/functions.json): objectKey, for an ELF object
+// file, from GNU readelf (binutils) -SW and -Ws; chainedKey, for x64 .pdata with chained entries, from
+// llvm-readobj --unwind; exportsKey, for a wasm module's functions, from llvm-nm.
+// The key of the universal object file (bench/oracle/slices.json): slicesKey, from llvm-lipo, llvm-nm and
+// llvm-objdump.
 import { spawnSync } from "node:child_process";
 
 function llvm(tool: string, args: string[]): string {
@@ -66,6 +71,104 @@ function blocks(text: string, kind: string): Record<string, string[]>[] {
     i = j;
   }
   return out;
+}
+
+/** The sections and symbols of an ELF object file, as GNU readelf prints them. Every line of both
+ * tables must parse, and there must be as many as readelf's own headings say. */
+export function objectKey(path: string) {
+  const readelf = (flag: string): string => {
+    const r = spawnSync("readelf", [flag, path], {
+      encoding: "latin1",
+      maxBuffer: 1 << 28,
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    if (r.error || r.status !== 0) throw new Error(`readelf ${flag} ${path}: ${r.error?.message ?? r.stderr}`);
+    return r.stdout;
+  };
+  const headers = readelf("-SW");
+  const sections = [
+    ...headers.matchAll(
+      /^ {2}\[ *(\d+)\] (\S*) +([A-Z][A-Z0-9_]*) +[0-9a-f]+ ([0-9a-f]+) ([0-9a-f]+) [0-9a-f]+ +([A-Za-z]*) +\d+ +\d+ +\d+$/gm,
+    ),
+  ].map((m) => ({
+    index: Number(m[1]),
+    name: m[2]!,
+    type: m[3]!,
+    offset: Number.parseInt(m[4]!, 16),
+    size: Number.parseInt(m[5]!, 16),
+    flags: m[6]!,
+  }));
+  const nsec = Number(/^There are (\d+) section headers/m.exec(headers)?.[1]);
+  if (sections.length !== nsec) throw new Error(`readelf -SW: ${sections.length} of ${nsec} sections parsed`);
+  const table = readelf("-Ws");
+  const symbols = [
+    ...table.matchAll(/^ *\d+: ([0-9a-f]+) +(\d+) ([A-Z]+) +([A-Z]+) +[A-Z]+ +(\d+|[A-Z]+) (.*)$/gm),
+  ].map((m) => ({
+    name: m[6]!,
+    value: `0x${BigInt(`0x${m[1]}`).toString(16)}`,
+    size: Number(m[2]),
+    type: m[3]!,
+    bind: m[4]!,
+    /** The section's index, or readelf's word for a symbol in none (UND, ABS, COM). */
+    section: /^\d+$/.test(m[5]!) ? Number(m[5]) : m[5]!,
+  }));
+  const nsym = [...table.matchAll(/^Symbol table '\S+' contains (\d+) entr/gm)].reduce((n, m) => n + Number(m[1]), 0);
+  if (symbols.length !== nsym) throw new Error(`readelf -Ws: ${symbols.length} of ${nsym} symbols parsed`);
+  return { sections, symbols };
+}
+
+/** Every .pdata entry of an x64 PE, with the start of the entry its unwind data is chained to, and
+ * the exports. */
+export function chainedKey(path: string) {
+  const address = (s: string | undefined) => `0x${BigInt(/\((0x[0-9A-F]+)\)/.exec(s ?? "")![1]!).toString(16)}`;
+  const base = BigInt(/ImageBase: (0x[0-9A-Fa-f]+)/.exec(llvm("llvm-readobj", ["--file-headers", path]))![1]!);
+  const entries = llvm("llvm-readobj", ["--unwind", path])
+    .split("RuntimeFunction {")
+    .slice(1)
+    .map((x) => {
+      const [own, chained] = x.split("Chained {");
+      const field = (text: string | undefined, name: string) => new RegExp(`${name}: (.*)`).exec(text ?? "")?.[1];
+      return {
+        begin: address(field(own, "StartAddress")),
+        end: address(field(own, "EndAddress")),
+        chainedTo: chained ? address(field(chained, "StartAddress")) : null,
+      };
+    });
+  const exports = blocks(llvm("llvm-readobj", ["--coff-exports", path]), "Export").map((b) => ({
+    name: b.Name![0]!,
+    addr: `0x${(base + BigInt(b.RVA![0]!)).toString(16)}`,
+  }));
+  return { entries, exports };
+}
+
+/** The functions llvm-nm lists in a wasm module: every export's name, at the function's address. */
+export const exportsKey = (path: string) => ({ nm: bsd(llvm("llvm-nm", ["-p", path])) });
+
+/** Each slice of a universal file by the name llvm-lipo gives it: where it lies, and what llvm-nm and llvm-objdump
+ * say when they are asked for that name. */
+export function slicesKey(path: string) {
+  const archs = llvm("llvm-lipo", ["-archs", path]).trim().split(/\s+/);
+  const table = llvm("llvm-objdump", ["--macho", "--universal-headers", path]);
+  const places = [...table.matchAll(/^ {4}offset (\d+)\n {4}size (\d+)$/gm)].map((m) => [Number(m[1]), Number(m[2])]);
+  if (places.length !== archs.length) throw new Error(`${path}: ${archs.length} names and ${places.length} places`);
+  return archs.map((arch, i) => {
+    const dump = (what: string) => llvm("llvm-objdump", ["--macho", `--arch=${arch}`, what, path]);
+    const header = /^MH_MAGIC\S* +(\S+) +(\S+) +(0x\S+) +(\S+) /m.exec(dump("--private-header"));
+    if (!header) throw new Error(`${path}: llvm-objdump shows no header for ${arch}`);
+    return {
+      arch,
+      offset: places[i]![0]!,
+      size: places[i]![1]!,
+      /** cputype, cpusubtype and filetype in llvm-objdump's words. */
+      header: { cpu: header[1]!, subtype: header[2]!, filetype: header[4]! },
+      sections: [...dump("--section-headers").matchAll(/^ +\d+ (\S+) +([0-9a-f]+) ([0-9a-f]+)/gm)].map((m) => ({
+        name: m[1]!,
+        size: Number.parseInt(m[2]!, 16),
+        addr: hex(m[3]!),
+      })),
+      nm: bsd(llvm("llvm-nm", ["-arch", arch, "-n", path])),
+    };
+  });
 }
 
 const LLVM_ARCH: Record<string, string> = { aarch64: "arm64", x86_64: "x86_64", x86: "i386" };

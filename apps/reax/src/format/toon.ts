@@ -45,7 +45,7 @@ function needsQuotes(s: string, delim: string): boolean {
   if (NUMERIC.test(s) || LEADING_ZERO.test(s)) return true;
   if (s.startsWith("-") || s.startsWith("#")) return true;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters force quoting
-  if (/[:"\\[\]{}\n\r\t\u0000-\u001f\u007f]/.test(s)) return true;
+  if (/[:"\\[\]{}\n\r\t\u0000-\u001f\u007f-\u009f]/.test(s)) return true;
   if (s.includes(delim)) return true;
   return false;
 }
@@ -59,7 +59,7 @@ function quote(s: string): string {
     else if (ch === "\n") out += "\\n";
     else if (ch === "\r") out += "\\r";
     else if (ch === "\t") out += "\\t";
-    else if (c < 0x20 || c === 0x7f) out += `\\u${c.toString(16).padStart(4, "0")}`;
+    else if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) out += `\\u${c.toString(16).padStart(4, "0")}`;
     else out += ch;
   }
   return `${out}"`;

@@ -35,15 +35,16 @@ import { checkHome, type Endpoint, files, localEndpoint, makeRunDir, readEndpoin
 import {
   encode,
   errorBody,
-  FrameReader,
   HELLO_TIMEOUT_MS,
   JOB_METHODS,
   type JobMethod,
   MAX_CONNECTIONS,
+  MAX_REPLY,
   METHODS,
   type Method,
   PROTOCOL_VERSION,
   parseFrame,
+  requestReader,
 } from "./protocol.ts";
 import { newToken, tokenMatches, writeToken } from "./token.ts";
 
@@ -95,6 +96,16 @@ export function validateBind(host: unknown, port: unknown): { host: "127.0.0.1" 
   if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535)
     throw new CoreError("daemon_bind_refused", { host, port: String(port) });
   return { host: host as "127.0.0.1" | "::1", port };
+}
+
+/** A reply as one line, or, when it is over MAX_REPLY, the result_too_large error in its place: a client
+ * reads no more, and the connection stays open. */
+function encodeReply(frame: unknown): string {
+  const line = encode(frame);
+  const bytes = Buffer.byteLength(line) - 1; // the limit does not count the line break
+  if (bytes <= MAX_REPLY) return line;
+  const error = jobError(new CoreError("result_too_large", { bytes, budget: MAX_REPLY }));
+  return encode({ id: (frame as { id: unknown }).id, ok: false, error });
 }
 
 function listen(server: Server, ep: Endpoint): Promise<void> {
@@ -295,7 +306,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<DaemonHandle> {
       }
       conns.add(sock);
       const conn = `conn-${++connSeq}`;
-      const reader = new FrameReader();
+      const reader = requestReader();
       let state: "hello" | "ready" | "closed" = "hello";
       /** Frames read but not yet handled (while replies are backed up); bounded by PENDING_BYTES (characters). */
       const pending: string[] = [];
@@ -354,7 +365,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<DaemonHandle> {
       // drain; a peer that stays backed up past STALL_MS, or lets more than MAX_BUFFERED bytes
       // queue, is disconnected.
       const send = (frame: unknown, cb?: () => void) => {
-        const ok = sock.write(encode(frame), cb);
+        const ok = sock.write(encodeReply(frame), cb);
         if (sock.writableLength > MAX_BUFFERED) {
           drop("too many unread replies");
           return;

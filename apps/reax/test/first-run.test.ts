@@ -186,8 +186,8 @@ async function ask(argv: string[], cwd: string, env: NodeJS.ProcessEnv, calls: [
 
 const all = (s: string, re: RegExp) => [...new Set([...s.matchAll(re)].map((m) => m[1]!))].sort();
 const sorted = (a: string[]) => [...new Set(a)].sort();
-/** reax writes arm64 and arm64e as aarch64 */
-const arch = (a: string) => (a.startsWith("arm64") ? "aarch64" : a);
+/** reax writes arm64 as aarch64; arm64e keeps its name */
+const arch = (a: string) => (a === "arm64" ? "aarch64" : a);
 const version = (v: string) => v.replace(/(\.0)+$/, "");
 
 test("[+RX-FIRSTRUN/runbook] every step of FIRST-RUN-MAC.md works in a fresh clone, and reax's answers are those of lipo, otool, codesign and nm", {

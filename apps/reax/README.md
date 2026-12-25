@@ -34,7 +34,7 @@ node apps/reax/bin/reax.mjs --help
 | `docs/ledger/sources/rea-6.8.0-tools.json` | rea's public tool names and annotation hints, captured over MCP `tools/list`. No descriptions, schemas or code. |
 | `scripts/seed-register.ts` | Re-seeds the ledger from the profiles. Keeps triage, marks vanished rows orphaned. |
 | `scripts/parity-check.ts` | Computes each row's status from the JUnit reports of every CI lane. |
-| `fixtures/` | The fixture corpus: C and C++ sources written for reax, built with zig 0.15.2 (pinned by wheel hash) for ELF, PE, Mach-O (thin and universal) and WebAssembly; 17 fixtures, 732 KB, digests in `manifest.json`. `scripts/fixtures.ts --check` rebuilds them byte-identical (CI lane `linux-fixtures`). |
+| `fixtures/` | The fixture corpus: C and C++ sources written for reax, built with zig 0.15.2 (pinned by wheel hash) for ELF, PE, Mach-O (thin and universal) and WebAssembly; 17 fixtures, 732 KB, digests in `manifest.json`. `scripts/fixtures.ts --check` rebuilds them byte-identical (CI lane `linux-fixtures`). `fixtures/extra/` has more files, made with other tools and pinned by digest. |
 | `bench/` | Benchmark: `make-tasks.ts` writes 30 tasks whose oracle comes from LLVM's tools; `src/bench/grade.ts` grades every arm's claims block the same way; `run.ts` runs cells (fake arm only so far); `PREREG.md` fixes the rules before any live run. |
 | `docs/engine-research.md` | Open replacements for the engines rea uses, per operation and target class, with versions, licences and gaps (desk research). |
 | `docs/plan.md` | The plan, with §14: the changes the register's triage found. |
@@ -89,7 +89,8 @@ npm run bench:smoke                    # 5 tasks on local, codex, claude and hyb
 **Checks during setup:**
 - Each build must find its device (`llama-server --list-devices`).
 - Each build must load the model, or the next build is tried.
-- The context size is then fitted to the 4 GB cap by measurement. Setup fills each candidate
+- The context size is then fitted to the memory cap by measurement (12 GB unless `--mem-cap-mib`
+  says otherwise). Setup fills each candidate
   context (16384 down to 6144 tokens) to about 90% and keeps the largest whose peak resident
   memory stays under the cap minus 5%.
 - Every download is checked against its publisher's sha256.

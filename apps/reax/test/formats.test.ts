@@ -170,6 +170,57 @@ test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] [-leanrea/LEAN-C28] a no
   }
 });
 
+/** The headers of a PE program as `llvm-objcopy --only-keep-debug` leaves them: its sections have their sizes in memory
+ * and no bytes in the file. `change` is applied to each section's header. */
+function headersOnly(program: Buffer, change: (header: Buffer, i: number) => void = () => {}): Buffer {
+  const pe = program.readUInt32LE(0x3c);
+  const first = pe + 24 + program.readUInt16LE(pe + 20);
+  const count = program.readUInt16LE(pe + 6);
+  const b = Buffer.from(program.subarray(0, first + count * 40));
+  for (let i = 0; i < count; i++) {
+    const header = b.subarray(first + i * 40, first + (i + 1) * 40);
+    header.writeUInt32LE(0, 16); // SizeOfRawData
+    header.writeUInt32LE(0, 20); // PointerToRawData
+    change(header, i);
+  }
+  return b;
+}
+
+test("[-rea.tool/inspect_go_binary] a PE file that lists a program's code without its bytes, as one with only the debug information of a Go program does, is not said to be no Go binary: it is not known, and the result says that it could not be searched in full", async () => {
+  const NOT_SEARCHED =
+    "the program's code has no bytes in this file, so it could not be searched in full for Go's build information and function table";
+  const go = readFileSync(join(EXTRA, "go-hello-x86_64-windows.exe"));
+  const hello = readFileSync(join(BIN, "hello-x86_64-windows-gnu-s.exe"));
+  const [EXECUTE, FLAGS] = [0x20000000, 36];
+  const dir = mkdtempSync(join(tmpdir(), "reax-go-"));
+  try {
+    const ask = async (b: Buffer) => {
+      writeFileSync(join(dir, "x"), b);
+      const r = await runOperation("inventory.go", { path: "x" }, { workspace: dir });
+      return [(r.data as Any).go, r.coverage, r.limitations, r.text];
+    };
+    const no = [false, "complete", [], "x: not a Go binary (no build information and no pclntab)"];
+    for (const b of [headersOnly(go), headersOnly(hello)])
+      assert.deepEqual(await ask(b), [null, "partial", [NOT_SEARCHED], "x: not known to be a Go binary"]);
+    assert.deepEqual(await ask(hello), no, "a program that is none");
+    // no code is listed, as in a DLL that holds only resources, or its section is empty
+    const data = headersOnly(go, (h) => h.writeUInt32LE((h.readUInt32LE(FLAGS) & ~EXECUTE) >>> 0, FLAGS));
+    assert.deepEqual(await ask(data), no, "no executable section");
+    const empty = headersOnly(go, (h) => h.writeUInt32LE(0, 8));
+    assert.deepEqual(await ask(empty), no, "sections without a size");
+    // of two sections with code one has bytes in the file
+    const some = headersOnly(go, (h, i) => {
+      if (i !== 1) return;
+      h.writeUInt32LE(EXECUTE, FLAGS);
+      h.writeUInt32LE(16, 16);
+      h.writeUInt32LE(0x40, 20);
+    });
+    assert.deepEqual(await ask(some), no, "code that is in the file");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("[+leanrea/LEAN-T10] every function of a stripped Go binary, with its entry, equals Go's debug/gosym", async () => {
   for (const [file, k] of Object.entries(GO)) {
     const funcs = await goFuncs(file);
@@ -179,6 +230,7 @@ test("[+leanrea/LEAN-T10] every function of a stripped Go binary, with its entry
       k.mainFuncs,
       file,
     );
+    if (k.nm) continue; // it keeps its symbol table: go-address.test.ts compares the two
     // stripped: the symbol table is empty, yet main.main is found
     const syms = (await runOperation("inventory.symbols", { path: file, search: "main.main" }, { workspace: EXTRA }))
       .data as { page: { total: number } };

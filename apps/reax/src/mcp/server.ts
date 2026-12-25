@@ -3,6 +3,7 @@
 // Framing, queueing and the process's lifecycle are in stdio.ts.
 import { isCoreError } from "@re4exa/core/errors";
 import { envelope } from "@re4exa/core/policy/taint";
+import { failureText } from "../format/failure.ts";
 import {
   applyBudget,
   firstRows,
@@ -30,9 +31,7 @@ export const RESULT_CHARS = 40_000;
 /** The characters a page's rows may always take, however long the part that does not page is: it
  * comes with every page, so pages of a row or two would repeat it thousands of times. */
 export const ROWS_CHARS = 20_000;
-/** The most characters of an error's detail, of one string in it, and of the workspace path. */
-const DETAIL_CHARS = 6000;
-const DETAIL_STRING_CHARS = 1000;
+/** The most characters of the workspace path. */
 const DIR_CHARS = 500;
 
 export type Id = string | number | null;
@@ -136,23 +135,19 @@ export function createServer(o: ServerOptions): McpServer {
     o.log(`reax mcp: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
   }
 
-  /** A failed operation as tool-result text. Detail can quote the target, so it is enveloped. */
+  /** A failed operation as tool-result text. An error without a code goes only to the log. */
   function failure(op: Operation, e: unknown): string {
     if (!isCoreError(e)) {
       internal(e);
       return "reax had an internal error; its server's stderr has the details";
     }
-    const out = [`${e.message} [${e.code}]`, `Fix: ${e.toJSON().fix}`];
-    if (e.code === "path_outside_workspace")
-      out.push(
-        `This server reads only files inside ${quoted(o.workspace)}. Either copy the file into that directory, or register the server with \`--workspace <dir>\` naming a directory that holds it.`,
-      );
-    if (e.detail) {
-      const d = JSON.stringify(sanitizeJson(e.detail, DETAIL_STRING_CHARS).value);
-      const fits = d.length <= DETAIL_CHARS;
-      out.push(envelope(fits ? d : JSON.stringify({ detail_left_out: d.length }), op.name).text);
-    }
-    return out.join("\n");
+    return failureText(
+      e,
+      op.name,
+      e.code === "path_outside_workspace"
+        ? `This server reads only files inside ${quoted(o.workspace)}. Either copy the file into that directory, or register the server with \`--workspace <dir>\` naming a directory that holds it.`
+        : undefined,
+    );
   }
 
   function request(id: Id, method: string, params: Record<string, unknown>): Opened {

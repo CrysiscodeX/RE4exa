@@ -129,7 +129,7 @@ deadlines. Only Node 24 built-ins are used; nothing in `src/` runs a host tool. 
   |---|---|---|
   | `job.submit` | `operation`, `args?` (object), `workspace` (absolute), `timeoutMs?` | `{job, state, position}`: `state` is `running` when it started on submit; `position` is its 0-based place among queued jobs, or `null` |
   | `job.status` | `job` | JobInfo |
-  | `job.list` | — | `{jobs (by seq), counts: {queued, running, retained}, limits}` |
+  | `job.list` | — | `{jobs (by seq), leftOut? (how many of the oldest finished jobs did not fit one frame), counts: {queued, running, retained}, limits}` |
   | `job.wait` | `job`, `timeoutMs?` (0 to 30 s, default 30 s) | JobInfo with `done`; `done: false` at the timeout, not an error |
   | `job.result` | `job` | `{job, result}` when `succeeded`; the job's own error otherwise; `bad_request` while not final |
   | `job.cancel` | `job` | `{job, state, cancelled}` |

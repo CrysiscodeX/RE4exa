@@ -3,15 +3,15 @@
 // bounds-checked parsers; every list says whether it is complete.
 
 import { CoreError } from "@re4exa/core/errors";
-import { normalizeArch } from "@re4exa/core/probes/arch";
-import { NATIVE_CAP, parseElf } from "@re4exa/core/probes/builtin/elf";
+import { sliceArch } from "@re4exa/core/probes/arch";
+import { NATIVE_CAP, type NativeList, parseElf } from "@re4exa/core/probes/builtin/elf";
 import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
-import { parseMachO } from "@re4exa/core/probes/builtin/macho";
+import { parseMachO, withoutTrie } from "@re4exa/core/probes/builtin/macho";
 import { parsePe } from "@re4exa/core/probes/builtin/pe";
 import { parseWasm } from "@re4exa/core/probes/builtin/wasm";
 import { NATIVE_NAME_CAP } from "@re4exa/core/probes/util";
 import "../errors.ts";
-import { fatSlices, layout, pastEnd } from "../readers/layout.ts";
+import { fatSlices, layout, notMacho, pastEnd, sliceNames } from "../readers/layout.ts";
 import { capNotes, prefixNotes } from "../readers/limits.ts";
 import { symbols } from "../readers/symbols.ts";
 import { readHead, target } from "./file.ts";
@@ -20,7 +20,7 @@ import type { Operation, OpResult } from "./types.ts";
 const ALL = ["linux", "darwin", "win32"] as const;
 
 // One spelling per architecture, shared with the core verifier so reax's facts and its checks agree.
-const arch = normalizeArch;
+const arch = sliceArch;
 
 export interface NameList {
   count: number;
@@ -40,7 +40,8 @@ export interface NativeSlice {
   ownName: string | null;
   /** Shared libraries or DLLs loaded at start-up. */
   links: string[];
-  /** False when the parser could not read the whole import or dynamic table (a cut or damaged file). */
+  /** False when a library can be missing from `links`: the table that names them was not read whole (a cut or
+   * damaged file, or a limit). */
   linksComplete: boolean;
   exports: NameList;
   imports: NameList;
@@ -56,21 +57,22 @@ function list(names: string[], total: number, parserComplete: boolean, limit: nu
   };
 }
 
+/** Whether core's parser gives a list whole. */
+const whole = (r: { incomplete?: NativeList[] }, l: NativeList) => !r.incomplete?.includes(l);
+
+/** `limitations` names only what could not be read. A list that core cut at its own limit was read and counted: its
+ * complete field says that names are missing. `cuts` says what that field cannot, for inventory.native, which shows the
+ * lists: that not every marker is given, or that exports are counted and none is named. */
 export function inventoryBytes(
   b: Uint8Array,
   format: string,
   limit: number,
-): { slices: NativeSlice[]; limitations: string[] } {
-  const limitations: string[] = []; // each names something that could not be read
+): { slices: NativeSlice[]; limitations: string[]; cuts?: string[] } {
+  const limitations: string[] = [];
   if (format === "elf") {
     const e = parseElf(b, NATIVE_NAME_CAP); // past it a list says it is not complete
-    // Every note the ELF parser writes means a table it could not read whole.
-    const symbolsOk = !e.notes.some((n) => /symbol/.test(n));
-    // The parser is silent about section names (its markers) and segments (the interpreter and the
-    // library names) that lie outside the file; the layout says so.
     const lay = layout(b, "elf")[0]!;
     const outside = pastEnd(lay.segments, b.length);
-    const linksOk = !outside && !e.notes.some((n) => /^dynamic string table|library names/.test(n));
     return {
       slices: [
         {
@@ -80,9 +82,9 @@ export function inventoryBytes(
           interpreter: e.interpreter,
           ownName: e.soname,
           links: [...e.needed].sort(),
-          linksComplete: linksOk,
-          exports: list(e.exports.first, e.exports.count, symbolsOk, limit),
-          imports: list(e.imports.first, e.imports.count, symbolsOk, limit),
+          linksComplete: !outside && whole(e, "links"),
+          exports: list(e.exports.first, e.exports.count, whole(e, "exports"), limit),
+          imports: list(e.imports.first, e.imports.count, whole(e, "imports"), limit),
           markers: e.markers,
         },
       ],
@@ -96,12 +98,9 @@ export function inventoryBytes(
   if (format === "pe") {
     const p = parsePe(b);
     const imports = p.imports.flatMap((i) => i.functions.map((f) => `${i.dll}!${f}`));
-    // The parser is silent about a delay-load directory or a name table it cannot map; reax's own
-    // reader says so.
-    const linkage = symbols(b, "pe")[0]!.linkage ?? [];
-    const importsOk =
-      !p.notes.some((n) => /^(import|exports and imports)/.test(n)) && !linkage.some((n) => /import/.test(n));
-    const exportsOk = !p.notes.some((n) => /^export/.test(n)) && !linkage.some((n) => /export/.test(n));
+    // what reax's own reader of the same tables could not read counts as well
+    const own = symbols(b, "pe")[0]!;
+    const read = (l: NativeList) => whole(p, l) && whole(own, l);
     return {
       slices: [
         {
@@ -111,19 +110,20 @@ export function inventoryBytes(
           interpreter: null,
           ownName: p.exports.dll,
           links: [...new Set(p.imports.map((i) => i.dll))].sort((a, c) => a.localeCompare(c)),
-          linksComplete: importsOk,
-          exports: list(p.exports.names, p.exports.count, exportsOk, limit),
-          imports: list(imports, imports.length, importsOk, limit),
+          linksComplete: read("links"),
+          exports: list(p.exports.names, p.exports.count, read("exports"), limit),
+          imports: list(imports, imports.length, read("imports") && read("links"), limit),
           markers: p.markers,
         },
       ],
-      limitations: [...p.notes, ...linkage],
+      limitations: [...p.notes, ...(own.linkage ?? [])],
     };
   }
   if (format === "macho" || format === "macho-fat") {
+    let parts: ReturnType<typeof fatSlices> = [];
     if (format === "macho-fat") {
       try {
-        fatSlices(b);
+        parts = fatSlices(b);
       } catch (e) {
         throw new CoreError("bad_request", {
           field: "path",
@@ -132,31 +132,36 @@ export function inventoryBytes(
       }
     }
     const m = parseMachO(b);
-    const slices = m.slices.map((s) => {
-      if (s.error) limitations.push(`slice ${s.cpu}: ${s.error}`);
-      const notes = s.notes ?? [];
-      limitations.push(...prefixNotes(`slice ${s.cpu}`, notes));
+    const names = sliceNames(m.slices.map((s) => s.cpu));
+    const cuts: string[] = [];
+    const slices = m.slices.map((s, i) => {
+      const which = `slice ${names[i]}`;
+      const part = parts[i];
+      const other = part && part.offset + part.size <= b.length ? notMacho(b, part) : null;
+      // as the readers of layout and symbols say it, so that the overview has it once
+      if (other) limitations.push(...(parts.length > 1 ? prefixNotes(names[i]!, [other]) : [other]));
+      else if (s.error) limitations.push(`${which}: ${s.error}`);
+      limitations.push(...prefixNotes(which, s.notes ?? []));
+      const unnamed = withoutTrie(s.exports.count);
+      if (s.cuts?.includes(unnamed)) cuts.push(`${which}: ${unnamed}`);
       return {
-        arch: arch(s.cpu),
+        arch: names[i]!,
         bits: s.bits,
         kind: s.filetype === "execute" ? "executable" : s.filetype,
         interpreter: null,
         ownName: s.id,
         links: s.dylibs.map((d) => d.name).sort(),
-        linksComplete: !s.error && !notes.some((n) => /library names/.test(n)),
+        linksComplete: !s.error && whole(s, "links"),
         exports: list(s.exports.names, s.exports.count, s.exports.complete, limit),
         imports: list(s.imports.names, s.imports.count, s.imports.complete, limit),
         markers: s.markers,
       };
     });
-    return { slices, limitations };
+    return { slices, limitations, ...(cuts.length ? { cuts } : {}) };
   }
   if (format === "wasm") {
     const w = parseWasm(b);
-    if (w.truncated) limitations.push("the module has more imports or exports than were read");
-    const custom = layout(b, "wasm")[0]!.sections.filter((x) => x.type === 0).length;
-    if (custom > w.customSections.length)
-      limitations.push(`${custom} custom sections; the markers name the first ${w.customSections.length}`);
+    const { customSections: custom, ...cut } = w.declared ?? {};
     const imports = w.imports.map((i) => `${i.module}.${i.name}`);
     const exports = w.exports.map((e) => e.name);
     return {
@@ -167,14 +172,15 @@ export function inventoryBytes(
           kind: "module",
           interpreter: null,
           ownName: null,
-          links: [...new Set(w.imports.map((i) => i.module))].sort(),
-          linksComplete: !w.truncated,
-          exports: list(exports, exports.length, !w.truncated, limit),
-          imports: list(imports, imports.length, !w.truncated, limit),
+          links: [...new Set(w.modules ?? w.imports.map((i) => i.module))].sort(),
+          linksComplete: !cut.imports || w.modules !== undefined,
+          exports: list(exports, cut.exports ?? exports.length, true, limit),
+          imports: list(imports, cut.imports ?? imports.length, true, limit),
           markers: w.customSections.map((c) => `custom:${c}`),
         },
       ],
       limitations,
+      ...(custom ? { cuts: [`${custom} custom sections; the markers name the first ${w.customSections.length}`] } : {}),
     };
   }
   throw new CoreError("bad_request", {
@@ -188,7 +194,8 @@ function render(file: string, format: string, slices: NativeSlice[]): string {
   for (const s of slices) {
     lines.push(`- ${s.arch} ${s.bits}-bit ${s.kind}${s.interpreter ? `, interpreter ${s.interpreter}` : ""}`);
     if (s.ownName) lines.push(`  own name: ${s.ownName}`);
-    lines.push(`  links (${s.links.length}): ${s.links.join(", ") || "none"}`);
+    const all = s.linksComplete ? "" : ", not all listed";
+    lines.push(`  links (${s.links.length}${all}): ${s.links.join(", ") || "none"}`);
     const show = (label: string, l: NameList) =>
       `  ${label} (${l.count}${l.complete ? "" : ", not all listed"}): ${l.names.slice(0, 50).join(", ") || "none"}${l.names.length > 50 ? ", ..." : ""}`;
     lines.push(show("exports", s.exports), show("imports", s.imports));
@@ -290,10 +297,15 @@ export const inventoryNative: Operation = {
     const t = target(ctx, args.path);
     const { bytes, size } = readHead(t.abs, NATIVE_CAP);
     const id = identifyBytes(bytes.subarray(0, IDENTIFY_HEAD), t.rel, size);
-    const { slices, limitations } = inventoryBytes(bytes, id.format, Number(args.limit ?? 200));
+    const limit = Number(args.limit ?? 200);
+    const { slices, limitations, cuts = [] } = inventoryBytes(bytes, id.format, limit);
+    limitations.push(...cuts);
     const complete =
       slices.every((s) => s.linksComplete && s.exports.complete && s.imports.complete) && !limitations.length;
-    if (!complete && !limitations.length)
+    // a list that core cut is longer than any limit here, so it counts too; exports that are counted and not named are
+    // not cut, and have a line of their own
+    const cut = slices.some((s) => (s.exports.names.length && s.exports.count > limit) || s.imports.count > limit);
+    if (cut || (!complete && !limitations.length))
       limitations.push("not every name is listed: the lists whose complete field is false are cut");
     return {
       data: { file: t.rel, format: id.format, slices },

@@ -166,8 +166,9 @@ export function sectionRanges(key: LayoutKey, format: string, bases: number[]): 
       if (format === "pe") return Number(r.rawSize) > 0 ? [[String(r.name), Number(r.rawPtr), Number(r.rawSize)]] : [];
       if (format === "wasm")
         return Number(r.size) > 0 ? [[String(r.name ?? r.type), Number(r.offset), Number(r.size)]] : [];
-      const zerofill = [1, 12, 18].includes(Number(r.type));
-      return zerofill || Number(r.size) === 0 ? [] : [[String(r.name), bases[i]! + Number(r.offset), Number(r.size)]];
+      // zero-filled types, and the offset 0 that dsymutil gives a section whose bytes it leaves out
+      const none = [1, 12, 18].includes(Number(r.type)) || Number(r.offset) === 0;
+      return none || Number(r.size) === 0 ? [] : [[String(r.name), bases[i]! + Number(r.offset), Number(r.size)]];
     }),
   );
 }

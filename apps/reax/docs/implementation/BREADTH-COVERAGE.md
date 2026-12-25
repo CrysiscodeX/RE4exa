@@ -303,8 +303,8 @@ the fixtures job and the parity job, unless another run is named.
   home (ADR 0012, D-48 to D-53); five RX-SET rows covered on every platform (reax run 41698459561).
   No rea or leanrea row tagged (REA-C40 needs its full client list). Open: Codex (D-49), the
   generated skill, router, prompts and logging. The 0.1.0 milestone adds machine checks to
-  `reax doctor` (M3, `RX-DOCTOR/*`) and the MCP stdio server (M1): reviewed, CI pending. Before
-  this slice: none in reax. Related: core's `probes/router-pack.json` (leanrea's router as data, used
+  `reax doctor` (M3, `RX-DOCTOR/*`) and the MCP stdio server (M1): reviewed, CI green on `85debf3`.
+  Before this slice: none in reax. Related: core's `probes/router-pack.json` (leanrea's router as data, used
   by Assay). 18 rows.
 - **Next (Wave 2, after DMN's stdio server):** `reax setup` and `reax uninstall` for two clients
   (Claude Code and Codex) and `reax doctor`, only against a temporary HOME. A new reax row (for
@@ -338,7 +338,7 @@ the fixtures job and the parity job, unless another run is named.
     sessions and targets (REA-C05 and its five tools), progress and cancellation (REA-C36); REA-C33
     and REA-C39 are owned by SNAP and PROC;
   - MCP over stdio exists as `reax mcp`, without the daemon (0.1.0's M1, `RX-MCP/*`: reviewed, CI
-    pending); REA-C01 stays untagged. `tools/list` is 15,955 of 16,384 bytes;
+    green on `85debf3`); REA-C01 stays untagged. `tools/list` is 16,262 of 16,384 bytes;
   - the daemon does not own `pm.db` (D-23's reopen trigger untouched);
   - Windows: no ACL on the token file or pipe (D-25); SR-9 open;
   - the other follow-ups in EXECUTION-STATE.

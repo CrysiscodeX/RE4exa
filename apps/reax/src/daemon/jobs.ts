@@ -4,17 +4,22 @@
 // SR-9). Every method is reached only after a valid hello (server.ts).
 //   job.submit {operation, args?, workspace, timeoutMs?} -> {job, state, position}
 //   job.status {job}               -> JobInfo
-//   job.list   {}                  -> {jobs: JobInfo[] by seq, counts, limits}
+//   job.list   {}                  -> {jobs: JobInfo[] by seq, leftOut?, counts, limits} (leftOut: how many of
+//                                     the oldest finished jobs one frame has no room for)
 //   job.wait   {job, timeoutMs?}   -> JobInfo & {done} (done: false at the timeout; not an error)
 //   job.result {job}               -> {job, result} | the job's own error
 //   job.cancel {job}               -> {job, state, cancelled}
 import { CoreError, isCoreError } from "@re4exa/core/errors";
 import "../errors.ts";
-import { errorRecord, type Scheduler } from "../sched/scheduler.ts";
-import { type JobMethod, params } from "./protocol.ts";
+import { errorRecord, isFinal, type Scheduler } from "../sched/scheduler.ts";
+import { type JobMethod, MAX_REPLY, params } from "./protocol.ts";
 
 /** The longest job id accepted (a UUID is 36 characters). */
 const MAX_ID = 64;
+/** The most characters of a failure's message in a reply, as many as the command line prints of it. */
+const MESSAGE_CHARS = 1000;
+/** The most bytes of the jobs in job.list's reply: the counts and limits need the rest of the frame. */
+const LIST_BYTES = MAX_REPLY - 2048;
 
 function jobId(p: Record<string, unknown>): string {
   if (typeof p.job !== "string" || p.job.length === 0 || p.job.length > MAX_ID)
@@ -50,9 +55,18 @@ export function jobCall(
     }
     case "job.status":
       return sched.status(jobId(params(frame, ["job"])));
-    case "job.list":
+    case "job.list": {
       params(frame, []);
-      return { ...sched.list(), limits: sched.limits };
+      const { jobs, counts } = sched.list();
+      let size = Buffer.byteLength(JSON.stringify(jobs));
+      const kept = jobs.filter((j) => {
+        if (size <= LIST_BYTES || !isFinal(j.state)) return true;
+        size -= Buffer.byteLength(JSON.stringify(j)) + 1;
+        return false;
+      });
+      const leftOut = jobs.length - kept.length;
+      return { jobs: kept, ...(leftOut > 0 ? { leftOut } : {}), counts, limits: sched.limits };
+    }
     case "job.wait": {
       const p = params(frame, ["job", "timeoutMs"]);
       const ms = p.timeoutMs ?? sched.limits.maxWaitMs;
@@ -71,6 +85,8 @@ export function jobError(e: unknown): Record<string, unknown> {
   const err = isCoreError(e)
     ? e
     : new CoreError("job_failed", { excerpt: String((e as Error)?.message ?? e).slice(0, 200) });
-  const { code, message, retryable, fix, detail } = errorRecord(err);
+  const { code, retryable, fix, detail } = errorRecord(err);
+  const cut = err.message.length > MESSAGE_CHARS;
+  const message = cut ? `${err.message.slice(0, MESSAGE_CHARS)} [cut]` : err.message;
   return { code, message, retryable, fix, detail };
 }

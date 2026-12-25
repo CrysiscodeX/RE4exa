@@ -66,11 +66,88 @@ export function repeatsName(text: string, value: unknown): boolean {
   while (rest.length) {
     const v = rest.pop();
     if (typeof v !== "object" || v === null) continue;
-    const inner: unknown[] = Array.isArray(v) ? v : Object.values(v);
-    if (inner !== v) pairs -= inner.length;
-    for (const x of inner) if (typeof x === "object" && x !== null) rest.push(x);
+    if (Array.isArray(v)) {
+      for (const x of v) if (typeof x === "object" && x !== null) rest.push(x);
+      continue;
+    }
+    // on an object of a million names this took half the time of Object.values (Node 24.22)
+    const names = Object.keys(v);
+    pairs -= names.length;
+    for (const name of names) {
+      const x = (v as Record<string, unknown>)[name];
+      if (typeof x === "object" && x !== null) rest.push(x);
+    }
   }
   return pairs > 0;
+}
+
+/** What a note calls the type of a parsed JSON value. */
+export const jsonKind = (v: unknown): string =>
+  v === null
+    ? "null"
+    : Array.isArray(v)
+      ? "a list"
+      : typeof v === "object"
+        ? "an object"
+        : typeof v === "string"
+          ? "text"
+          : `a ${typeof v}`;
+
+/** One past the end of the JSON value that starts at `o`, or -1 when the text ends first (a number the
+ * text ends with may be cut, so it has no end either). It counts brackets and does not recurse: a value
+ * can be nested as deep as the text is long. */
+export function valueEnd(t: string, o: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = o; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (quoted) {
+      if (c === 0x5c) i++;
+      else if (c === 0x22) {
+        quoted = false;
+        if (depth === 0) return i + 1;
+      }
+    } else if (c === 0x22) quoted = true;
+    else if (c === 0x7b || c === 0x5b) depth++;
+    else if (c === 0x7d || c === 0x5d) {
+      // at depth 0 it closes what holds the value: a number, true, false or null ends before it
+      if (depth === 0) return i;
+      if (--depth === 0) return i + 1;
+    } else if (depth === 0 && (c === 0x2c || c <= 0x20)) return i;
+  }
+  return -1;
+}
+
+/** The members of the JSON object at `at`, in the order `t` has them, repeated names included: each
+ * name, and where its value starts and ends (valueEnd). It stops at the first thing that cannot be a
+ * member, so it also reads the start of a cut or damaged document. */
+export function* members(t: string, at: number): Generator<{ name: string; start: number; end: number }> {
+  const skipSpace = (i: number) => {
+    let j = i;
+    while (t.charCodeAt(j) <= 0x20) j++;
+    return j;
+  };
+  if (t[at] !== "{") return;
+  for (let i = at; i === at || t[i] === ","; ) {
+    const open = skipSpace(i + 1);
+    const close = t[open] === '"' ? valueEnd(t, open) : -1;
+    const colon = close < 0 ? -1 : skipSpace(close);
+    if (t[colon] !== ":") return;
+    const raw = t.slice(open, close);
+    let name = raw.slice(1, -1);
+    if (name.includes("\\")) {
+      try {
+        name = JSON.parse(raw) as string;
+      } catch {
+        return;
+      }
+    }
+    const start = skipSpace(colon + 1);
+    const end = valueEnd(t, start);
+    yield { name, start, end };
+    if (end < 0) return;
+    i = skipSpace(end);
+  }
 }
 
 const utf8 = new TextDecoder("utf-8");

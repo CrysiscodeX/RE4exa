@@ -179,6 +179,51 @@ test("macho.info: 32-bit and big-endian thin files, and fat binaries with per-sl
   assert.match(mb.slices[1]!.error ?? "", /not a Mach-O/);
 });
 
+/** A copy of a Mach-O file with another CPU subtype in its header. */
+function withSubtype(b: Uint8Array, subtype: number, le = true): Uint8Array {
+  const out = Uint8Array.from(b);
+  new DataView(out.buffer).setUint32(8, subtype, le);
+  return out;
+}
+
+test("macho.info: the CPU subtype without its flags tells arm64e from arm64 and x86_64h from x86_64", async () => {
+  for (const [cpu, subtype, name] of [
+    ["arm64", 0, "arm64"],
+    ["arm64", 1, "arm64"],
+    ["arm64", 2, "arm64e"],
+    ["arm64", 0x80000002, "arm64e"],
+    ["arm64", 8, "arm64"],
+    ["x86_64", 3, "x86_64"],
+    ["x86_64", 0x80000003, "x86_64"],
+    ["x86_64", 8, "x86_64h"],
+    ["x86_64", 0x80000008, "x86_64h"],
+    ["x86_64", 2, "x86_64"],
+    ["x86", 8, "x86"],
+  ] as const) {
+    const bits = cpu === "x86" ? 32 : 64;
+    assert.equal(parseMachO(withSubtype(makeMachO({ cpu, bits }), subtype)).slices[0]!.cpu, name, `${cpu} ${subtype}`);
+  }
+  const swapped = withSubtype(makeMachO({ cpu: "arm64", le: false }), 2, false);
+  assert.equal(parseMachO(swapped).slices[0]!.cpu, "arm64e", "a big-endian header");
+
+  // the second table entry says arm64e, its slice's header plain arm64; the third slice has no header
+  const arm = makeMachO({ cpu: "arm64" });
+  const fat = makeFat([
+    { cpu: "arm64", bytes: withSubtype(arm, 2) },
+    { cpu: "arm64", bytes: arm },
+    { cpu: "arm64", bytes: arm },
+  ]);
+  const d = new DataView(fat.buffer);
+  for (const i of [1, 2]) d.setUint32(8 + i * 20 + 4, 0x80000002, false);
+  d.setUint32(d.getUint32(8 + 2 * 20 + 8, false), 0, false);
+  const r = await runOn(machoInfo, fat, "libthree.dylib");
+  assert.deepEqual(
+    (r.result as unknown as { slices: { cpu: string }[] }).slices.map((s) => s.cpu),
+    ["arm64e", "arm64", "arm64e"],
+  );
+  assert.ok(r.limitations?.includes("slice arm64e: not a Mach-O file"), r.limitations?.join("\n"));
+});
+
 test("wasm.info: sections, imports and exports; components and bad sections are probe_failed", async () => {
   const w = parseWasm(
     makeWasm({
@@ -355,6 +400,62 @@ function deepTrie(): Buffer {
   ]);
 }
 
+test("macho.info: a common symbol is no import, and each platform and file type has its name", () => {
+  // nlist entries as mach-o/nlist.h lays them out: string offset, type, section, description, value
+  const entry = (name: number, type: number, low = 0, high = 0) => {
+    const e = Buffer.alloc(16);
+    [name, type, low, high].forEach((v, i) => {
+      e.writeUInt32LE(v, i * 4);
+    });
+    return e;
+  };
+  const entries = [
+    entry(1, 0x01), // undefined
+    entry(4, 0x0d), // undefined, in a prebound file
+    entry(7, 0x01, 16), // common
+    entry(7, 0x01, 0, 1), // common, 4 GiB
+    entry(7, 0x01, 0xffffffff, 0xffffffff), // common, more than a number holds
+    entry(7, 0x11, 16), // common, private: other files do not see it
+    entry(7, 0x00, 16), // not external
+    entry(7, 0x0f, 0), // defined, at address 0
+  ];
+  const at = 56 + entries.length * 16;
+  const strings = Buffer.from("\0_a\0_b\0_c\0");
+  const file = machoWith(2, 24, [56, entries.length, at, strings.length], Buffer.concat([...entries, strings]));
+  const s = parseMachO(file).slices[0]!;
+  assert.deepEqual(s.imports, { count: 2, names: ["_a", "_b"], complete: true });
+  // no exports trie: they are counted, but not named, and that is a limit of this list, not a part left unread
+  assert.deepEqual(s.exports, { count: 4, names: [], complete: false });
+  const cut = "4 external symbols are defined, but without an exports trie are not listed";
+  assert.deepEqual([s.notes, s.cuts, s.incomplete], [undefined, [cut], ["exports"]]);
+
+  const platform = (cmd: number, ...fields: number[]) =>
+    parseMachO(machoWith(cmd, 8 + fields.length * 4, fields, Buffer.alloc(0))).slices[0]!.platform;
+  for (const [value, name] of [
+    [0, "unknown"],
+    [8, "tvos-simulator"],
+    [9, "watchos-simulator"],
+    [10, "driverkit"],
+    [12, "visionos-simulator"],
+    [14, "sepos"],
+    [24, "visionos-exclavekit"],
+    [0xffffffff, "any"],
+    [25, "25"],
+  ] as const)
+    assert.equal(platform(0x32, value, 0xc0000, 0xc0000, 0), name);
+  // LC_VERSION_MIN_MACOSX, _IPHONEOS, _TVOS and _WATCHOS
+  assert.deepEqual(
+    [0x24, 0x25, 0x2f, 0x30].map((cmd) => platform(cmd, 0xc0000, 0xc0000)),
+    ["macos", "ios", "tvos", "watchos"],
+  );
+  const type = (filetype: number) => {
+    const b = machoWith(0x32, 24, [1, 0, 0, 0], Buffer.alloc(0));
+    b.writeUInt32LE(filetype, 12);
+    return parseMachO(b).slices[0]!.filetype;
+  };
+  assert.deepEqual([13, 14, 15].map(type), ["gpu-execute", "gpu-dylib", "15"]);
+});
+
 test("macho.info: names that share bytes stay within the file's size plus 16 MiB, for all slices together", async () => {
   const trie = deepTrie();
   const one = machoWith(0x80000033, 16, [48, trie.length], trie);
@@ -386,6 +487,28 @@ test("macho.info: names that share bytes stay within the file's size plus 16 MiB
     makeMachO({ sections: [...Array.from({ length: 600 }, (_, i) => `s${i}`), "__go_buildinfo"] }),
   );
   assert.deepEqual([small.slices[0]!.markers, small.slices[0]!.notes], [["go-buildinfo"], undefined]);
+});
+
+test("macho.info: a label that is too long costs its own export the rest of its name, and no other export", () => {
+  const cases: [labels: string[], names: string[], cut: number][] = [
+    [["a".repeat(5000), "_b", "_c"], ["_b", "_c", "a".repeat(4096)], 1],
+    [["_b", "a".repeat(4097), "_c", "d".repeat(9000)], ["_b", "_c", "a".repeat(4096), "d".repeat(4096)], 2],
+    [["a".repeat(4096), "_b"], ["_b", "a".repeat(4096)], 0],
+    // the 4,096th byte is the first of a character's two
+    [[`${"a".repeat(4095)}\u00e9`, "_b"], ["_b", "a".repeat(4095)], 1],
+  ];
+  for (const [labels, names, cut] of cases) {
+    const leaves = 2 + labels.reduce((n, l) => n + Buffer.byteLength(l) + 4, 0);
+    const trie = Buffer.concat([
+      Buffer.from([0, labels.length]),
+      ...labels.flatMap((l, i) => [Buffer.from(`${l}\0`), Buffer.from(uleb3(leaves + i * 3))]),
+      Buffer.alloc(labels.length * 3, Buffer.from([1, 0, 0])),
+    ]);
+    const { exports, notes } = parseMachO(machoWith(0x80000033, 16, [48, trie.length], trie)).slices[0]!;
+    assert.deepEqual(exports, { count: labels.length, complete: cut === 0, names });
+    const said = (notes ?? []).filter((n) => /exports/.test(n));
+    assert.deepEqual(said, cut ? [`the names of ${cut} exports are cut: they are longer than 4096 bytes`] : []);
+  }
 });
 
 test("macho.info: trie nodes that start inside one another's labels are read within a bound", () => {

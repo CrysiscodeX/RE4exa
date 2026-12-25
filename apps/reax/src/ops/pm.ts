@@ -20,16 +20,19 @@ import { CoreError } from "@re4exa/core/errors";
 import "../errors.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { openPm, pmCall, reaxHome, withImmediate } from "../pm/db.ts";
-import { target } from "./file.ts";
+import { isObjectFile } from "../readers/layout.ts";
+import { readHead, target } from "./file.ts";
 import { inventoryNative } from "./native.ts";
 import { PAGE_INPUT, PAGE_MAX } from "./page.ts";
 import { checkInput } from "./schema.ts";
-import { inventorySymbols, symbolsClaim } from "./symbols.ts";
+import { addressText, inventorySymbols, symbolsClaim } from "./symbols.ts";
 import type { JsonSchema, OpContext, Operation, OpResult } from "./types.ts";
 
 const ALL = ["linux", "darwin", "win32"] as const;
 const PATH: JsonSchema = { type: "string", description: "File path inside the workspace", maxLength: 4096 };
 const READER = "inventory.symbols";
+/** pm_target.format of an ELF object file, whose symbols' addresses are offsets in their sections. */
+const OBJECT = "elf object file";
 export const QUERY_MIN = 3;
 export const QUERY_MAX = 256;
 const MAX_SLICES = 64;
@@ -153,6 +156,7 @@ export const sessionIndex: Operation = {
       slices.push({ arch: s.arch, rows: r.rows });
       ctx.signal?.throwIfAborted();
     }
+    if (isObjectFile(readHead(t.abs, 64).bytes, format)) format = OBJECT;
     const claimed = symbolsClaim(ctx, args.path);
     // the bytes read must be the bytes hashed: hash again, and store nothing if the file changed
     PM_HOOKS.afterRead?.(t.abs);
@@ -264,8 +268,9 @@ export const searchSymbols: Operation = {
     }
     // a read never creates the store
     const db = openPm(reaxHome(ctx.home), undefined, { create: false });
-    if (!db || !pmCall(() => db.prepare("SELECT 1 FROM pm_target WHERE digest = ?").get(digest)))
-      throw new CoreError("pm_not_indexed", { digest, ...(file ? { path: file } : {}) });
+    const stored = db && pmCall(() => db.prepare("SELECT format FROM pm_target WHERE digest = ?").get(digest));
+    if (!stored) throw new CoreError("pm_not_indexed", { digest, ...(file ? { path: file } : {}) });
+    const object = (stored as { format: string }).format === OBJECT;
     const offset = (args.offset as number | undefined) ?? 0;
     const limit = (args.limit as number | undefined) ?? 200;
     const cols = "s.arch, s.name, s.addr, s.size, s.kind, s.bind, s.defined, s.section, s.library, s.source";
@@ -309,8 +314,11 @@ export const searchSymbols: Operation = {
     return {
       data: { file, digest, query: q ?? null, items, page },
       text: [
-        `${file ?? digest}: ${total} symbols${q !== undefined ? ` containing "${q}"` : ""}${page.next !== null ? `; next offset ${page.next}` : ""}`,
-        ...items.map((x) => `  ${x.addr ?? "undefined"}  ${x.kind} ${x.bind}  ${x.name}  [${x.arch}]`),
+        `${file ?? digest}: ${total} symbols${q !== undefined ? ` containing "${q}"` : ""}${page.next !== null ? `; next offset ${page.next}` : ""}${object ? "; this is an object file: an address is an offset in the symbol's section" : ""}`,
+        ...items.map(
+          (x) =>
+            `  ${addressText(x)}  ${x.kind} ${x.bind}  ${x.name}  [${x.arch}]${object && x.section ? `  (${x.section})` : ""}`,
+        ),
       ].join("\n"),
       coverage: "complete",
       limitations: [],

@@ -122,6 +122,7 @@ node ~/RE4exa/apps/reax/bin/reax.mjs op inventory.native path=fsevents.node
 ```
 
 ```text
+<untrusted-content id="..." origin="inventory.native">
 fsevents.node: macho-fat
 - x86_64 64-bit bundle
   links (4): /System/Library/Frameworks/CoreFoundation.framework/...
@@ -129,10 +130,15 @@ fsevents.node: macho-fat
 - aarch64 64-bit bundle
   links (4): ...
   exports (16): ...
+</untrusted-content id="...">
 coverage: complete
 ```
 
-`aarch64` is reax's name for Apple silicon code, which Apple's tools call `arm64` or `arm64e`.
+The two `untrusted-content` lines mark what comes from the file itself, so that Claude does not take it
+for instructions.
+
+`aarch64` is reax's name for the Apple silicon code that Apple's tools call `arm64`. A second kind,
+`arm64e`, which macOS's own programs use, keeps that name.
 
 ## 5. Register reax with Claude Code
 
@@ -191,7 +197,7 @@ x86_64 arm64e
 ```
 
 This is `ls` on macOS 15; another version may differ. `otool` may print the list once per
-architecture. Claude may say `aarch64` for `arm64e`.
+architecture. reax gives the same two names, `x86_64` and `arm64e`.
 
 **Question 2**
 
@@ -260,7 +266,7 @@ there and say yes.
 | `✘ Failed to connect` | Run step 3. If it passes, the registered path is out of date: register again (steps 9 and 5). |
 | `MCP server reax already exists in user config` | It is registered already. To replace the entry, do step 9 and then step 5. |
 | `The path resolves outside the workspace` | Copy the file into the folder where you started `claude`, or start `claude` in the folder that holds it. |
-| `coverage: partial` | reax did not read everything; `limitations` in the same result says what and why. Do not take the answer as the whole. |
+| `coverage: partial` | reax did not read or list everything; `limitations` in the same result says what and why. Do not take the answer as the whole. |
 
 ## 8. What reax does not do yet
 

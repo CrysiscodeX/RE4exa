@@ -14,8 +14,11 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isCoreError } from "@re4exa/core/errors";
 import { envelope } from "@re4exa/core/policy/taint";
 import { windowsSystem32Binary } from "@re4exa/core/vendor/orca-process-host/windows-system-binary";
+import { failureText } from "../../format/failure.ts";
+import { render } from "../../format/index.ts";
 import { OPERATIONS, runOperation } from "../../ops/registry.ts";
 import { type BenchConfig, DEFAULTS } from "./config.ts";
 import type { Backend, BackendContext, BackendResult } from "./types.ts";
@@ -408,11 +411,11 @@ async function callTool(ws: string, name: string, args: Record<string, unknown>)
       if (!BENCH_OPERATIONS.some((o) => o.name === op)) return `error: ${op} is not one of reax_op's operations`;
       // a home of its own that is never created: read operations do not create a store
       const r = await runOperation(op, { path: String(args.path) }, { workspace: ws, home: BENCH_HOME });
-      return `${envelope(r.text, r.operation).text}\ncoverage: ${r.coverage}${r.limitations.length ? `; limitations: ${r.limitations.join("; ")}` : ""}`;
+      return `${envelope(render("text", r), r.operation).text}\ncoverage: ${r.coverage === "complete" ? "complete" : "partial (see limitations)"}`;
     }
     return `unknown tool ${name}`;
   } catch (e) {
-    return `error: ${(e as Error).message}`;
+    return `error: ${isCoreError(e) ? failureText(e, name) : (e as Error).message}`;
   }
 }
 

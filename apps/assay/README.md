@@ -139,8 +139,8 @@ Two agent reviewers scored commit `9373f4d` against RQS-2030 (agent-harness prof
 | Platform | CI | Notes |
 |---|---|---|
 | Linux x64 (Ubuntu 24.04) | full check: tests with coverage, browser end-to-end, benchmark gates, install rehearsal | primary |
-| macOS 14 (arm64) | unit and integration tests | signed-in terminal login uses node-pty |
-| Windows Server 2022 | unit and integration tests | external-tool probes that need POSIX tools report "not available" |
+| macOS 15 (arm64 and x64) | unit and integration tests | signed-in terminal login uses node-pty |
+| Windows Server 2025 | unit and integration tests | external-tool probes that need POSIX tools report "not available" |
 
 Node 24.15 or later. The browser interface is tested in Chromium only.
 

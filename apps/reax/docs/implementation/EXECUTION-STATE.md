@@ -73,7 +73,7 @@ The single list of every open follow-up and advisory, gathered from the **Done**
 only where an entry below already records the closure.
 - **The 0.1.0 milestone (added 2026-12-24):**
   - **MCP:**
-    - `tools/list` has 429 bytes left of 16,384 (15,955 with 21 tools);
+    - `tools/list` has 122 bytes left of 16,384 (16,262 with 21 tools);
     - `inventory.model` and `read.entropy` have parts that no argument narrows;
     - each page repeats the part that does not page (`inventory.go` with many dependencies);
     - cancelling a running call saves no work: `session.index` checks, but the cancellation is read
@@ -93,20 +93,16 @@ only where an entry below already records the closure.
   - **Readers:**
     - `search.symbols` is complete only about the stored rows;
     - page-hash mismatches count as partial;
-    - an `LC_UNIXTHREAD` entry point is null without a note;
     - wasm name subsections other than functions are not read, without a note;
-    - Go 1.2 to 1.15 function tables are read as 1.16;
     - `inventory.native` keeps the first 100,000 names of each list (WebAssembly: 10,000), so for
       `/usr/bin/pandoc` (455,775 exports) the 200 exports shown are not the alphabetically first;
-    - its default limit of 200 names makes about a quarter of real ELF files partial (under `/usr`: 133
-      of 963 programs and 661 of 2,410 libraries), which may teach people to ignore "partial";
+    - its default limit of 200 names makes about one in six real ELF files partial (under `/usr`,
+      debug-only files left out: 128 of 958 programs and 389 of 2,131 libraries), which may teach
+      people to ignore "partial";
     - Assay's partial records list plain facts in `skipped`;
     - an ELF symbol size of 2^64-1 is printed rounded;
     - `inventory.overview` gives the `.dynsym` reason twice for debug-only files;
     - a GGUF cut inside its tensor table says "7 tensors, 0 parameters" while listing 5 (partial);
-    - a safetensors metadata value nested 200,000 deep loses the whole header, with the reason "Maximum
-      call stack size exceeded" (partial);
-    - the "unknown dtype" problem quotes the dtype at full length;
     - the limit of 100,000 PE resources (`src/readers/resources.ts`) has no test that fails without it:
       a mutant survived in M0's round 2, and M6 does not cover it.
   - **Specially made files that are slow or fail** (found in M0's round 2 and in the fixes after it;
@@ -308,7 +304,8 @@ only where an entry below already records the closure.
     `.pdata` (x64), Mach-O nlist and `LC_FUNCTION_STARTS`, and wasm bodies;
   - `read.symbol` (name to address, size, section and file offset; address to the containing
     procedure plus offset);
-  - `inventory.overview`, with entry points from ELF, PE and Mach-O `LC_MAIN`;
+  - `inventory.overview`, with entry points from ELF, PE and Mach-O (`LC_MAIN`, and since M7 a thread
+    command);
   - answer key `bench/oracle/symbols.json` from llvm-nm, llvm-readobj, llvm-objdump and
     llvm-dwarfdump;
   - rows tagged: list_names, list_procedures, search_procedures, procedure_address,
@@ -902,8 +899,12 @@ only where an entry below already records the closure.
 
 ## Active
 **The Mac first run, reax 0.1.0** (D-57), built in the cloud session since 2026-12-24 under D-58.
-This was written before the milestone's commits were made: where a hash or a run ID is still marked to
-fill, nothing has landed or run in CI.
+M0 to M5 are on the branch (`9fce28d` to `85debf3`). M6 (the wrong answers older than the milestone)
+and M7 (the comparison with Apple's tools on a real Mac, and the fixes from it) land with this commit.
+What still holds 0.1.0 is CI on this commit, then the version commit. Apart from the table's last row,
+the rest of this section was written before M0 to M5 landed; it is finished after that CI run, marked
+places included.
+
 - Commits of M0 to M5: **[to fill: hashes]**
 - CI: **[to fill: run IDs of reax, tests and assay, and the parity result]**
 - Local checks on the tree that lands, this folder apart:
@@ -922,7 +923,7 @@ fill, nothing has landed or run in CI.
 | M4: `docs/FIRST-RUN-MAC.md` and its test | Reviewed, CI pending; page fixes made after the PASS | PASS |
 | M5: `FULL-IMPLEMENTATION.md` and text fixes | Done, CI pending | FAIL on text only (D-21, not a round); narrow check: one paragraph still wrong, replaced with the reviewer's text |
 | Dependencies: ws, cross-spawn (D-62) | In the tree, CI pending | none recorded |
-| **M6: wrong answers older than the milestone** | **Open, being built; holds the version commit** | none yet |
+| **M6: wrong answers older than the milestone; M7: the comparison with Apple's tools** | Land with this commit, CI pending | recorded after CI |
 
 - **M0** was found by M5's author: blockers under D-58 in code already on the branch.
   - False "complete": `inventory.overview` and `read.symbol`.
@@ -1283,31 +1284,23 @@ uses the patches in `apps/reax/docs/parked/` (base commit in each header).
   dumps (recorded crashes and Apple IPS), and ARM64 `.pdata` (parked above).
 
 ## Next (in order)
-1. **Land M0 to M5** (D-63): the check of M0's last fixes and the rest of the pre-push run (fill in both
-   results under **Active** and in the scorecard), then commit, push and CI. Before the push:
-   - take `CAPABILITY-MATRIX.md` from the tree that lands (73 rows of reax's own). The working tree's
-     ledger already has M6's four rows, so the matrix there says 77, and with it `status.ts --check`,
-     a step of reax's CI, fails on the landing tree;
-   - run the pre-push checks with no other heavy work on the machine (Assay's LearnHarness sweep test,
-     see **Open follow-ups**).
-2. **Fill in the marked places** under **Active**, the scorecard's costs, and BREADTH-COVERAGE.
-3. **M6:** a review of each part, then the pre-push checks, commit, push and CI. Its four rows land with
-   it, and the sentence about it in `FULL-IMPLEMENTATION.md` (**Known limits of 0.1.0**) goes.
-4. **The version commit, 0.1.0,** once M6 is green. 0.0.2 is written in `apps/reax/package.json`,
+1. **CI on the commit that lands M6 and M7.** Then fill in the marked places under **Active**, the
+   scorecard's costs, and BREADTH-COVERAGE.
+2. **The version commit, 0.1.0,** once that CI is green. 0.0.2 is written in `apps/reax/package.json`,
    `apps/reax/src/ops/probes.ts`, `apps/assay/package.json` (its reax dependency), `package-lock.json`
    (twice) and the generated `apps/assay/docs/capabilities.json` (twice; rerun Assay's
    `scripts/gen-docs.ts`). No tag, release or npm publish (`CLAUDE.md` section 1).
-5. **The user's word on D-61.**
-6. **The user's own first run on the Mac,** following `docs/FIRST-RUN-MAC.md`; the user runs
+3. **The user's word on D-61.**
+4. **The user's own first run on the Mac,** following `docs/FIRST-RUN-MAC.md`; the user runs
    `claude mcp add` themself. The work stops here until it is done.
-7. **Re-triage of the parked items** under D-58, once each. MOB and RUN have no blocker among
+5. **Re-triage of the parked items** under D-58, once each. MOB and RUN have no blocker among
    their last findings; COD Part B has one and does not land as it stands. See **Parked**.
-8. **SBX-W,** Windows engine enforcement (Wave 3 item 0, D-30; design first), then the rest of the
+6. **SBX-W,** Windows engine enforcement (Wave 3 item 0, D-30; design first), then the rest of the
    breadth plan in `BREADTH-COVERAGE.md` (D-13, D-14): Wave 3 (ARC, then JSE; EVD, OTH, CLI and
    BEN), Wave 4 (the supporting infrastructure), then the breadth gate.
 
-`tools/list` is 15,955 bytes with 21 tools (measured 2026-12-24 in the working tree), against the
-limit of 16,384. `docs/tools.json` now holds that same list, one tool per operation.
+`tools/list` is 16,262 bytes with 21 tools (measured 2026-12-25 in the tree that lands M6 and M7),
+against the limit of 16,384. `docs/tools.json` now holds that same list, one tool per operation.
 
 ## Blocked
 - **PE certificates (`inspect_pe_certificates`):** none of the four PE files in the LearnHarness

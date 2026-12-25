@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -214,6 +223,45 @@ test("path guard: outside paths, symlink escapes and .git writes are refused", a
       "path_outside_workspace",
     );
   } finally {
+    rmSync(outside, { recursive: true, force: true });
+    s.cleanup();
+  }
+});
+
+test("a path in a folder that this user may not enter gets the system's reason, not path_not_found, and no path outside the workspace", {
+  skip:
+    process.platform === "win32"
+      ? "Windows has no mode bits"
+      : process.getuid!() === 0
+        ? "root may enter anything"
+        : false,
+}, async () => {
+  const s = setup();
+  const outside = mkdtempSync(join(tmpdir(), "assay-out-"));
+  const closed = [join(s.ws, "closed"), join(outside, "closed")];
+  try {
+    for (const d of closed) {
+      mkdirSync(d);
+      writeFileSync(join(d, "f.txt"), "x");
+      chmodSync(d, 0);
+    }
+    symlinkSync(closed[1]!, join(s.ws, "linkdir"));
+    s.setAnswer("approve");
+    for (const path of ["closed/f.txt", "linkdir/f.txt"]) {
+      const error = `EACCES: permission denied, stat '${join(s.ws, path)}'`;
+      const calls: [string, Record<string, Json>][] = [
+        ["assay_read_file", { path }],
+        ["assay_search", { path, pattern: "x" }],
+        ["assay_exec", { program: "ls", args: [], cwd: path }],
+      ];
+      for (const [tool, args] of calls) {
+        const r = await s.reg.call(s.ctx(), tool, args);
+        const { code, detail } = JSON.parse(r.text) as { code: string; detail: unknown };
+        assert.deepEqual([r.isError, code, detail], [true, "tool_failed", { error }], `${tool} ${path}`);
+      }
+    }
+  } finally {
+    for (const d of closed) chmodSync(d, 0o700); // else they could not be removed
     rmSync(outside, { recursive: true, force: true });
     s.cleanup();
   }

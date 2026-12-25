@@ -44,7 +44,7 @@ export function operationsMd(ops: readonly Operation[]): string {
     for (const o of mine) {
       out.push(`### \`${o.name}\``, "", o.summary, "");
       out.push(
-        `Effect: ${o.effect}. Cost: ${o.cost}. Output from the target is ${o.untrusted ? "untrusted (sent inside the untrusted-content envelope)" : "not target text"}. Platforms: ${o.platforms.join(", ")}.`,
+        `Effect: ${o.effect}. Cost: ${o.cost}. Output from the target is ${o.untrusted ? "untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings)" : "not target text"}. Platforms: ${o.platforms.join(", ")}.`,
         "",
       );
       out.push("| Argument | Type | Required | Default | Meaning |", "|---|---|---|---|---|");

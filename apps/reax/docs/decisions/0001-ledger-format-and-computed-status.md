@@ -43,7 +43,7 @@ status into the ledger, with a drift check in CI and a committed `docs/parity.md
 - Limitation rows carry `phase: null` until triaged, and the report counts triaged rows, so an
   untriaged register is visible rather than silently ungated.
 - Locally, `npm run test:lane` writes only this platform's report, so every row stays `partial`;
-  only CI, with all three lanes, can mark a row covered.
+  only CI, with a lane of each platform, can mark a row covered.
 
 ## Amendment (W2-3, D-30 and D-33): deferred platforms
 

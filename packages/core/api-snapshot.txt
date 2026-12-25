@@ -957,8 +957,15 @@ export declare function explain(input: DecideInput): {
 export declare function decide(input: DecideInput): Decision;
 
 //// probes/arch.d.ts
-/** The canonical name of an architecture (lower-cased; names not in the table pass through). */
+/** The canonical name of an architecture (lower-cased; names not in the table pass through). Both
+ * kinds of arm64 code are aarch64, both kinds of x86_64 code x86_64, armnt is arm, and both kinds of
+ * RISC-V code are riscv. */
 export declare function normalizeArch(name: string): string;
+/** Whether a word is a name this map or a reader has. Of any other word nobody can say here that a file is
+ * not built for it: it may be one more spelling of what the file is built for. */
+export declare function knownArch(name: string): boolean;
+/** The name of a slice: the canonical one, but arm64e, x86_64h, armnt, riscv32 and riscv64 keep theirs. */
+export declare function sliceArch(name: string): string;
 
 //// probes/builtin/archive.d.ts
 import { type AssayProbe } from "../util.ts";
@@ -1030,11 +1037,29 @@ export declare class NativeBudget {
     entries: number;
     constructor(size: number);
     /** The NUL-terminated name at `o`, of at most `max` bytes; null, and nothing is decoded, once the
-     * budget is spent. `cut` is true when the name is longer than the part given. */
+     * budget is spent. `cut` is true when the part given does not end at the name's NUL: the name is
+     * longer, or `end` or the file ends first. */
     name(b: Uint8Array, o: number, end?: number, max?: number): {
         text: string;
         cut: boolean;
     } | null;
+}
+/** The lists a native file gives: the libraries it loads, and what it exports and imports. */
+export type NativeList = "links" | "exports" | "imports";
+/** What a parser left out, and the lists that leaves short. `notes` says what it could not read. `cuts` is
+ * apart from them: a list that it counted whole, but gives only up to a limit of its own. */
+export declare class Unread {
+    readonly notes: string[];
+    readonly cuts: string[];
+    readonly lists: Set<NativeList>;
+    constructor(notes?: readonly string[]);
+    add(note: string, ...lists: NativeList[]): void;
+    cut(note: string, list: NativeList): void;
+    /** The result's fields: absent when no list was cut, and when every list is whole. */
+    incomplete(): {
+        cuts?: string[];
+        incomplete?: NativeList[];
+    };
 }
 export interface ElfInfo {
     bits: 32 | 64;
@@ -1051,17 +1076,25 @@ export interface ElfInfo {
         count: number;
         first: string[];
     };
+    /** first is a preview, of 64 names in elf.info; count is all of them. */
     imports: {
         count: number;
         first: string[];
     };
     sections: string[];
     markers: string[];
+    /** What could not be read. */
     notes: string[];
+    /** The lists given only up to a limit, with how many the file has; absent when none is. */
+    cuts?: string[];
+    /** The lists that hold less than the file has; absent when each is whole. */
+    incomplete?: NativeList[];
 }
 /** firstN bounds the import preview; exports are kept up to NATIVE_NAME_CAP (or firstN, if larger)
  * so the verifier can check any export against the whole table. */
 export declare function parseElf(b: Uint8Array, firstN?: number): ElfInfo;
+/** The limitation of a file larger than a probe reads. */
+export declare function pastCap(size: number, cap?: number): string[];
 export declare function libFindings(libs: string[]): Finding[];
 export declare const elfInfo: AssayProbe;
 
@@ -1195,9 +1228,29 @@ export declare function obfuscationVerdict(m: ReturnType<typeof obfuscationMetri
 export declare const codeObfuscation: AssayProbe;
 export {};
 
+//// probes/builtin/macho-binds.d.ts
+import { type NativeBudget, type Unread } from "./elf.ts";
+interface Names {
+    count: number;
+    names: string[];
+    complete: boolean;
+}
+/** Adds to the imports LC_SYMTAB gives the names that the tables of the load commands at `commands` bind from
+ * another library. A name the file defines itself is not one when the file is where it is bound from, or
+ * when the loader looks for it in every file, as it does for C++ templates and operators. `symtab` is
+ * where LC_SYMTAB is, -1 without one. */
+export declare function addBoundNames(b: Uint8Array, commands: readonly number[], slice: {
+    le: boolean;
+    is64: boolean;
+    symtab: number;
+    exports: Names;
+    imports: Names;
+}, budget: NativeBudget, unread: Unread): Names;
+export {};
+
 //// probes/builtin/macho.d.ts
 import { type AssayProbe } from "../util.ts";
-import { NativeBudget } from "./elf.ts";
+import { NativeBudget, type NativeList, Unread } from "./elf.ts";
 export interface MachOSlice {
     cpu: string;
     bits: 32 | 64;
@@ -1218,28 +1271,39 @@ export interface MachOSlice {
     minOs: string | null;
     markers: string[];
     /** From the exports trie (LC_DYLD_EXPORTS_TRIE or LC_DYLD_INFO); names without the leading "_"
-     * kept as in the binary. complete is false when the trie was cut short by a cap or bad data. */
+     * kept as in the binary. count is how many were found, also past the names given. complete is
+     * false when the list is short; cuts or notes says why. A slice without a trie names none, and count is
+     * how many external symbols it defines. */
     exports: {
         count: number;
         names: string[];
         complete: boolean;
     };
-    /** Undefined external symbols in LC_SYMTAB: what the binary takes from its dylibs. */
+    /** What the binary takes from its dylibs: undefined external symbols in LC_SYMTAB, and the names that
+     * LC_DYLD_INFO or LC_DYLD_CHAINED_FIXUPS binds from another library. */
     imports: {
         count: number;
         names: string[];
         complete: boolean;
     };
     error?: string;
-    /** What a limit cut from this slice; absent when nothing was. */
+    /** What of this slice could not be read; absent when all was. */
     notes?: string[];
+    /** The lists that were counted and are given up to a limit, or not at all, with how many the slice has; absent
+     * when there is none. */
+    cuts?: string[];
+    /** The lists that hold less than the slice has; absent when each is whole. */
+    incomplete?: NativeList[];
 }
+/** What cuts says of a slice without an exports trie (an object file, or a file older than the trie). */
+export declare const withoutTrie: (defined: number) => string;
 /** Most export or import names kept per slice. */
 export declare const MACHO_NAME_CAP = 100000;
 /** Walk the exports trie: each node has terminal info, then edges (label, child offset). The names
  * share their prefixes, so together they can be far larger than the trie: they are charged to the
- * budget, and the walk stops, with complete false, when it is spent. */
-export declare function readExportsTrie(b: Uint8Array, start: number, size: number, cap?: number, budget?: NativeBudget): MachOSlice["exports"];
+ * budget, and the walk stops when it is spent. Whatever leaves the list short is in `unread`, but
+ * for the budget, which parseThin reports. */
+export declare function readExportsTrie(b: Uint8Array, start: number, size: number, cap?: number, budget?: NativeBudget, unread?: Unread): MachOSlice["exports"];
 export interface MachOInfo {
     fat: boolean;
     slices: MachOSlice[];
@@ -1250,6 +1314,7 @@ export declare const machoInfo: AssayProbe;
 
 //// probes/builtin/pe.d.ts
 import { type AssayProbe } from "../util.ts";
+import { type NativeList } from "./elf.ts";
 export interface PeInfo {
     machine: string;
     bits: 32 | 64;
@@ -1264,13 +1329,19 @@ export interface PeInfo {
         functions: string[];
         delay?: boolean;
     }[];
+    /** A function exported without a name is given, and counted, as #ordinal. */
     exports: {
         dll: string | null;
         count: number;
         names: string[];
     };
     markers: string[];
+    /** What could not be read. */
     notes: string[];
+    /** The lists given only up to a limit, with how many the file has; absent when none is. */
+    cuts?: string[];
+    /** The lists that hold less than the file has; absent when each is whole. */
+    incomplete?: NativeList[];
 }
 export declare function parsePe(b: Uint8Array): PeInfo;
 export declare const peInfo: AssayProbe;
@@ -1301,10 +1372,19 @@ export interface WasmInfo {
         kind: string;
     }[];
     customSections: string[];
+    /** When `imports` was cut, every module the file imports from; absent when a limit was reached first. */
+    modules?: string[];
+    /** Imports or exports were cut. */
     truncated: boolean;
+    /** For each list that was cut, how many the module declares; absent when none was. */
+    declared?: Partial<Record<WasmList, number>>;
 }
+type WasmList = "sections" | "customSections" | "imports" | "exports";
 export declare function parseWasm(b: Uint8Array, cap?: number): WasmInfo;
+/** A limitation for each list that was cut. */
+export declare function wasmCuts(w: WasmInfo): string[];
 export declare const wasmInfo: AssayProbe;
+export {};
 
 //// probes/diff.d.ts
 import type { Finding } from "../evidence/record.ts";
