@@ -13,6 +13,24 @@ const { layout } = await import(new URL("readers/layout.ts", SRC).href);
 const { runOperation } = await import(new URL("ops/registry.ts", SRC).href);
 const MOST = Number(process.argv[2] ?? 60);
 const work = mkdtempSync(join(tmpdir(), "reax-go-mac-"));
+const list = (d: string): string[] => {
+  try {
+    return readdirSync(d).map((x) => join(d, x));
+  } catch {
+    return [];
+  }
+};
+/** The Go toolchains here, oldest first: those of GitHub's tool folder, or else the one on the path. */
+const cached = process.env.RUNNER_TOOL_CACHE ? list(join(process.env.RUNNER_TOOL_CACHE, "go")).flatMap(list) : [];
+const number = (d: string) => basename(dirname(d)).split(".").map(Number);
+const toolchains = cached
+  .filter((d) => existsSync(join(d, "bin/go")))
+  .sort((a, b) => {
+    const [x, y] = [number(a), number(b)];
+    return x[0]! - y[0]! || x[1]! - y[1]! || (x[2] ?? 0) - (y[2] ?? 0);
+  });
+/** The folder of the `go` command to run; the newest reads what the others wrote. */
+const tools = toolchains.at(-1);
 const env: NodeJS.ProcessEnv = {
   ...process.env,
   GOPATH: join(work, "path"),
@@ -22,8 +40,12 @@ const env: NodeJS.ProcessEnv = {
   GOTOOLCHAIN: "local",
   GOTELEMETRY: "off",
 };
-const go = (args: string[], cwd = work, more: NodeJS.ProcessEnv = {}) =>
-  spawnSync("go", args, { cwd, env: { ...env, ...more }, encoding: "utf8", maxBuffer: 1 << 28, timeout: 240_000 });
+const go = (args: string[], cwd = work, more: NodeJS.ProcessEnv = {}, from = tools) => {
+  const PATH = from ? `${join(from, "bin")}:${process.env.PATH}` : process.env.PATH;
+  const command = from ? join(from, "bin/go") : "go";
+  const all = { ...env, ...more, PATH, ...(from ? { GOROOT: from } : {}) };
+  return spawnSync(command, args, { cwd, env: all, encoding: "utf8", maxBuffer: 1 << 28, timeout: 240_000 });
+};
 
 let bad = 0;
 const say = (ok: boolean, line: string) => {
@@ -160,62 +182,65 @@ mod("lib", "lib", {
 mod("outer", "outer", {
   "main.go": `package main\n\nimport (\n\t"embed"\n\t"os"\n)\n\n//go:embed payload.bin\nvar files embed.FS\n\nfunc main() {\n\tb, _ := files.ReadFile("payload.bin")\n\tif len(os.Args) > 1 {\n\t\tos.WriteFile(os.Args[1], b, 0o755)\n\t}\n\tprintln(len(b))\n}\n`,
 });
-console.log(`${process.platform} ${process.arch}, ${go(["version"]).stdout.trim()}`);
+console.log(`${process.platform} ${process.arch}; Go toolchains: ${toolchains.join(" ") || "the one on the path"}`);
 const mac = process.platform === "darwin";
 const arches = mac ? ["arm64", "amd64"] : [process.arch === "arm64" ? "arm64" : "amd64"];
 const out = join(work, "out");
 mkdirSync(out);
+let builder = tools;
 const build = (dir: string, name: string, arch: string, args: string[], cgo: boolean): string | null => {
   const file = join(out, name);
   const cc = mac ? { CC: `clang -arch ${arch === "amd64" ? "x86_64" : "arm64"}` } : {};
-  const r = go(["build", "-trimpath", ...args, "-o", file, "."], join(work, dir), { GOARCH: arch, CGO_ENABLED: cgo ? "1" : "0", ...cc });
+  const r = go(["build", "-trimpath", ...args, "-o", file, "."], join(work, dir), { GOARCH: arch, CGO_ENABLED: cgo ? "1" : "0", ...cc }, builder);
   if (r.status === 0) return file;
   say(false, `${name}: not built: ${(r.stderr || String(r.error)).trim().split("\n").slice(-2).join(" / ").slice(0, 300)}`);
   return null;
 };
-for (const arch of arches) {
-  for (const [dir, name, args] of [
-    ["cgo", "cgo", []],
-    ["cgo", "cgo-pie", ["-buildmode=pie"]],
-    ["cgo", "cgo-external", ["-ldflags=-linkmode=external"]],
-    ["lib", "lib.dylib", ["-buildmode=c-shared"]],
-  ] as const) {
-    const f = build(dir, `${arch}-${name}`, arch, [...args], true);
-    const flags = args.find((x) => x.startsWith("-ldflags="));
-    const rest = args.filter((x) => x !== flags);
-    const s = build(dir, `${arch}-${name}-s`, arch, [...rest, `${flags ?? "-ldflags="} -s -w`.replace("= ", "=")], true);
-    if (f) await compare(f, `${arch}-${name}`, s ?? undefined);
-  }
-  const inner = build("pure", `${arch}-pure`, arch, ["-ldflags=-s -w"], false);
-  if (inner) {
-    await compare(inner, `${arch}-pure (no symbols)`);
-    writeFileSync(join(work, "outer", "payload.bin"), readFileSync(inner));
-    const f = build("outer", `${arch}-outer`, arch, [], false);
-    if (f) await compare(f, `${arch}-outer (carries example.com/pure)`);
-  }
+if (go(["version"]).status !== 0) {
+  console.log(`no Go toolchain runs here: nothing was compared (tool folder ${process.env.RUNNER_TOOL_CACHE ?? "not set"})`);
+  process.exit(2);
 }
-if (mac) {
-  const both = join(out, "universal");
-  const r = spawnSync("lipo", ["-create", "-output", both, join(out, "arm64-cgo"), join(out, "amd64-cgo")], { encoding: "utf8" });
-  if (r.status === 0) await compare(both, "universal");
-  else say(false, `lipo: ${r.stderr.trim()}`);
+const versions = toolchains.length > 1 ? [toolchains.at(-1), toolchains[0]] : [tools];
+for (const v of versions) {
+  builder = v;
+  const said = go(["version"], work, {}, v);
+  console.log(`built with ${(said.stdout ?? String(said.error)).trim()}`);
+  for (const arch of arches) {
+    for (const [dir, name, args] of [
+      ["cgo", "cgo", []],
+      ["cgo", "cgo-pie", ["-buildmode=pie"]],
+      ["cgo", "cgo-external", ["-ldflags=-linkmode=external"]],
+      ["lib", "lib.dylib", ["-buildmode=c-shared"]],
+    ] as const) {
+      const f = build(dir, `${arch}-${name}`, arch, [...args], true);
+      const flags = args.find((x) => x.startsWith("-ldflags="));
+      const rest = args.filter((x) => x !== flags);
+      const s = build(dir, `${arch}-${name}-s`, arch, [...rest, `${flags ?? "-ldflags="} -s -w`.replace("= ", "=")], true);
+      if (f) await compare(f, `${arch}-${name}`, s ?? undefined);
+    }
+    const inner = build("pure", `${arch}-pure`, arch, ["-ldflags=-s -w"], false);
+    if (inner) {
+      await compare(inner, `${arch}-pure (no symbols)`);
+      writeFileSync(join(work, "outer", "payload.bin"), readFileSync(inner));
+      const f = build("outer", `${arch}-outer`, arch, [], false);
+      if (f) await compare(f, `${arch}-outer (carries example.com/pure)`);
+    }
+  }
+  if (mac) {
+    const both = join(out, "universal");
+    const r = spawnSync("lipo", ["-create", "-output", both, join(out, "arm64-cgo"), join(out, "amd64-cgo")], { encoding: "utf8" });
+    if (r.status === 0) await compare(both, "universal");
+    else say(false, `lipo: ${r.stderr.trim()}`);
+  }
 }
 
 // ------------------------------------------------------------------ programs installed on the machine
-const list = (d: string): string[] => {
-  try {
-    return readdirSync(d).map((x) => join(d, x));
-  } catch {
-    return [];
-  }
-};
 const cellars = ["/opt/homebrew/Cellar", "/usr/local/Cellar"].flatMap(list).flatMap(list);
-const cache = process.env.RUNNER_TOOL_CACHE ? list(join(process.env.RUNNER_TOOL_CACHE, "go")).flatMap(list) : [];
 const root = go(["env", "GOROOT"]).stdout.trim();
 const folders = [
   ...["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/usr/sbin"],
   ...cellars.flatMap((d) => [join(d, "bin"), join(d, "libexec"), join(d, "libexec/bin"), join(d, "sbin")]),
-  ...[root, ...cache].flatMap((d) => [join(d, "bin"), ...list(join(d, "pkg/tool"))]),
+  ...[...new Set([root, ...toolchains])].flatMap((d) => [join(d, "bin"), ...list(join(d, "pkg/tool"))]),
 ];
 const seen = new Set<string>();
 let [looked, compared, others] = [0, 0, 0];
