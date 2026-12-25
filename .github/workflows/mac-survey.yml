@@ -44,6 +44,6 @@ jobs:
       - name: Put the code under review in place
         working-directory: .
         run: git apply .github/mac-survey/code.patch
-      - name: Go programs, beside Go's own tools (one difference is known; its fix is being built)
+      - name: Go programs, beside Go's own tools (no difference is expected)
         shell: bash
         run: node --conditions=source --disable-warning=ExperimentalWarning ../../.github/mac-survey/go-mac.ts 60

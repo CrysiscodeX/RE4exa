@@ -1935,7 +1935,7 @@ index 8b13ec2..85c4f06 100644
  {"key":"RX-PM/index-search","kind":"reax-infra","title":"session.index stores inventory.symbols for a target keyed by its digest; search.symbols returns exactly the stored symbols, and an FTS5 query exactly those whose names contain the text","family":"RX-PM","reax":{"tool":null,"operation":null,"engine":null},"phase":1,"platforms":["linux","darwin","win32"],"wont":null,"source":null}
  {"key":"RX-PM/store","kind":"reax-infra","title":"pm.db is created and migrated in one transaction; a failed migration leaves the previous version; a newer on-disk version is refused unmodified; the data survives a restart in another process","family":"RX-PM","reax":{"tool":null,"operation":null,"engine":null},"phase":1,"platforms":["linux","darwin","win32"],"wont":null,"source":null}
 diff --git a/apps/reax/docs/operations.md b/apps/reax/docs/operations.md
-index e84cab4..3e9eef2 100644
+index e84cab4..529a54e 100644
 --- a/apps/reax/docs/operations.md
 +++ b/apps/reax/docs/operations.md
 @@ -9,7 +9,7 @@ test (`test/ops.test.ts`) against the fixture corpus.
@@ -2070,9 +2070,12 @@ index e84cab4..3e9eef2 100644
  
  | Argument | Type | Required | Default | Meaning |
  |---|---|---|---|---|
-@@ -342,7 +342,7 @@ Ledger rows: `rea.tool/inspect_go_binary`, `leanrea/LEAN-C21`, `leanrea/LEAN-C28
+@@ -340,9 +340,9 @@ Ledger rows: `rea.tool/inspect_go_binary`, `leanrea/LEAN-C21`, `leanrea/LEAN-C28
  
- A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
+ ### `inventory.rust`
+ 
+-A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
++A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.
  
 -Effect: read. Cost: cheap. Output from the target is untrusted (sent inside the untrusted-content envelope). Platforms: linux, darwin, win32.
 +Effect: read. Cost: cheap. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
@@ -2171,7 +2174,7 @@ index e84cab4..3e9eef2 100644
  | Argument | Type | Required | Default | Meaning |
  |---|---|---|---|---|
 diff --git a/apps/reax/docs/tools.json b/apps/reax/docs/tools.json
-index 05170b9..0e42125 100644
+index 05170b9..b0aeefb 100644
 --- a/apps/reax/docs/tools.json
 +++ b/apps/reax/docs/tools.json
 @@ -93,7 +93,7 @@
@@ -2225,6 +2228,15 @@ index 05170b9..0e42125 100644
     "name": "inventory_go",
 -   "description": "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping. Functions filter by name and page with offset and limit.",
 +   "description": "A Go binary's build information (Go version, main module, every dependency with version, sum and replacement, build settings such as GOOS, GOARCH and CGO_ENABLED) and its functions from the pclntab, which survive stripping, each with its address (entry; null, with a limitation, when the file does not tell it). Functions filter by name and page with offset and limit.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+@@ -373,7 +373,7 @@
+   },
+   {
+    "name": "inventory_rust",
+-   "description": "A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.",
++   "description": "A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: 8 MiB inflated, 65536 packages, 1048576 edges (4096 listed per package), 8 MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.",
     "inputSchema": {
      "type": "object",
      "properties": {
@@ -38605,7 +38617,7 @@ index 9f22f95..4b71711 100644
        out.push("| Argument | Type | Required | Default | Meaning |", "|---|---|---|---|---|");
 diff --git a/apps/reax/scripts/mac-compare.ts b/apps/reax/scripts/mac-compare.ts
 new file mode 100644
-index 0000000..5b1fd8a
+index 0000000..71e2b9a
 --- /dev/null
 +++ b/apps/reax/scripts/mac-compare.ts
 @@ -0,0 +1,1199 @@
@@ -39456,7 +39468,7 @@ index 0000000..5b1fd8a
 + * What it binds from wherever a name is found is an import unless the file has the name. */
 +function importsOf(entries: readonly Entry[], exported: readonly string[], bound: readonly Bound[]): string[] {
 +  const symbols = entries.filter((e) => !isStab(e));
-+  const undefined_ = symbols.filter((e) => e.type & 1 && isUndefined(e)).map((e) => e.name);
++  const undefined_ = [...new Set(symbols.filter((e) => e.type & 1 && isUndefined(e)).map((e) => e.name))];
 +  const placed = symbols.filter((e) => [N_SECT, N_ABS].includes(e.type & N_TYPE));
 +  const own = new Set([...exported, ...placed.map((e) => e.name)]);
 +  const loose = new Set(["weak", "flat-namespace", "main-executable"]);
@@ -42362,11 +42374,15 @@ index 0c8e8c2..b8ac92f 100644
  
    function request(id: Id, method: string, params: Record<string, unknown>): Opened {
 diff --git a/apps/reax/src/ops/formats.ts b/apps/reax/src/ops/formats.ts
-index 8c6f145..54e5a1f 100644
+index 8c6f145..9fca7f4 100644
 --- a/apps/reax/src/ops/formats.ts
 +++ b/apps/reax/src/ops/formats.ts
-@@ -7,7 +7,7 @@ import "../errors.ts";
- import { goBuildInfo, goFunctions } from "../readers/go.ts";
+@@ -4,10 +4,10 @@ import { CoreError } from "@re4exa/core/errors";
+ import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
+ import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
+ import "../errors.ts";
+-import { goBuildInfo, goFunctions } from "../readers/go.ts";
++import { goFunctions, goRecords, goSections, MAX_CARRIED, oldTable } from "../readers/go.ts";
  import { LAYOUT_FORMATS, type LayoutSlice, layout, pastEnd } from "../readers/layout.ts";
  import { capNotes, prefixNotes } from "../readers/limits.ts";
 -import { type MachoDetail, machoDetail } from "../readers/macho.ts";
@@ -42422,41 +42438,96 @@ index 8c6f145..54e5a1f 100644
    input: {
      type: "object",
      properties: {
-@@ -316,22 +319,33 @@ export const inventoryGo: Operation = {
+@@ -300,7 +303,7 @@ export const inventoryGo: Operation = {
+       throw new CoreError("bad_request", { field: "path", why: `an ELF, PE or Mach-O file; this file is ${f.format}` });
+     const s = tables(f.bytes, f.format)[0]!;
+     const limitations = [...s.notes];
+-    const buildInfo = goBuildInfo(f.bytes, s, limitations);
++    const { own: buildInfo, carried, more } = goRecords(f.bytes, s, limitations);
+     let fns: ReturnType<typeof goFunctions> = null;
+     try {
+       fns = goFunctions(f.bytes, s);
+@@ -312,26 +315,69 @@ export const inventoryGo: Operation = {
+       (fns?.funcs ?? []).filter((x) => q === undefined || x.name.includes(q)),
+       args,
+     );
+-    const go = buildInfo !== null || fns !== null;
++    const { named, empty } = goSections(f.bytes, s);
++    const isGo = buildInfo !== null || named || fns?.confirmed === true;
      const outside = pastEnd(s.sections.length ? s.sections : s.segments, f.bytes.length);
      if (outside)
        limitations.push(`${outside} sections or segments run past the end of the file and could not be searched`);
+-    if (go && !buildInfo) limitations.push("no build information (Go before 1.13, or removed)");
+-    if (go && !fns) limitations.push("no pclntab found: functions are not listed");
 +    // no section of a PE file is named after what Go keeps in it, so only its bytes tell a Go program from another
-+    const code = go || f.format !== "pe" ? [] : s.sections.filter((x) => x.perms?.[2] === "x" && x.size > 0);
++    const code = isGo || f.format !== "pe" ? [] : s.sections.filter((x) => x.perms?.[2] === "x" && x.size > 0);
 +    const unsearched = code.length > 0 && code.every((x) => x.offset === null || x.fileSize === 0);
 +    if (unsearched)
 +      limitations.push(
-+        "the program's code and data have no bytes in this file, so it was not searched for Go's build information and function table",
++        "the program's code has no bytes in this file, so it could not be searched in full for Go's build information and function table",
 +      );
-     if (go && !buildInfo) limitations.push("no build information (Go before 1.13, or removed)");
--    if (go && !fns) limitations.push("no pclntab found: functions are not listed");
++    // a function table that nothing ties to the program may be data it carries
++    const table = isGo ? null : (fns?.at ?? null);
++    const old = isGo ? null : oldTable(f.bytes, s);
++    if (old !== null && (table === null || old < table))
++      limitations.push(
++        `a function table of Go 1.2 to 1.15 is at file offset ${old}; without build information or a section named after it, it is not known whether it is this program's`,
++      );
++    else if (table !== null)
++      limitations.push(
++        `a Go function table is at file offset ${table}, but no section is named after it and no module data points at it, so it is not known whether it is this program's`,
++      );
++    const go = isGo || (unsearched || table !== null || old !== null ? null : false);
++    if (go && !buildInfo)
++      limitations.push(
++        empty === null
++          ? "no build information (Go before 1.13, or removed)"
++          : `the section ${empty} has no bytes in this file: the build information was not read`,
++      );
 +    if (buildInfo?.goVersion === null) limitations.push("build information is there, but it names no Go version");
 +    if (go && !fns) limitations.push("no pclntab of Go 1.16 or later could be read: functions are not listed");
      if (fns) limitations.push(...fns.unread);
      if (f.format === "macho-fat") limitations.push("only the first slice of a universal binary is read");
++    if (more)
++      limitations.push(
++        `more than ${MAX_CARRIED} build information records of other Go programs are in the file; the first ${MAX_CARRIED} are listed`,
++      );
 +    const count = fns?.version
 +      ? `${fns.funcs.length} functions${q !== undefined ? `, ${p.page.total} matching` : ""}`
 +      : "functions not listed";
++    const others = carried.map(
++      (x) => `  carries ${x.goVersion}${x.path ? ` ${x.path}` : ""} at file offset ${x.offset}`,
++    );
++    const functions = p.items.map((x) => `  ${x.entry ?? "-"}  ${x.name}`);
++    const text = go
++      ? [
++          `${f.rel}: Go ${buildInfo?.goVersion ?? "(version unknown)"}${buildInfo?.path ? `, ${buildInfo.path}` : ""}; ${count}`,
++          ...(buildInfo?.deps ?? []).map(
++            (d) => `  dep ${d.path} ${d.version}${d.replace ? ` => ${d.replace.path} ${d.replace.version}` : ""}`,
++          ),
++          ...(buildInfo?.settings ?? []).map((x) => `  build ${x.key}=${x.value}`),
++          ...others,
++          ...functions,
++        ]
++      : go === null
++        ? [`${f.rel}: not known to be a Go binary${fns ? `; ${count}` : ""}`, ...others, ...functions]
++        : carried.length
++          ? [`${f.rel}: not a Go binary, but it carries ${more ? "more than " : ""}${carried.length}:`, ...others]
++          : [`${f.rel}: not a Go binary (no build information and no pclntab)`];
      return {
-       data: { file: f.rel, go, buildInfo, pclntab: fns?.version ?? null, items: p.items, page: p.page },
-       text: go
-         ? [
+-      data: { file: f.rel, go, buildInfo, pclntab: fns?.version ?? null, items: p.items, page: p.page },
+-      text: go
+-        ? [
 -            `${f.rel}: Go ${buildInfo?.goVersion ?? "(version unknown)"}${buildInfo?.path ? `, ${buildInfo.path}` : ""}; ${fns?.funcs.length ?? 0} functions${q !== undefined ? `, ${p.page.total} matching` : ""}`,
-+            `${f.rel}: Go ${buildInfo?.goVersion ?? "(version unknown)"}${buildInfo?.path ? `, ${buildInfo.path}` : ""}; ${count}`,
-             ...(buildInfo?.deps ?? []).map(
-               (d) => `  dep ${d.path} ${d.version}${d.replace ? ` => ${d.replace.path} ${d.replace.version}` : ""}`,
-             ),
-             ...(buildInfo?.settings ?? []).map((x) => `  build ${x.key}=${x.value}`),
+-            ...(buildInfo?.deps ?? []).map(
+-              (d) => `  dep ${d.path} ${d.version}${d.replace ? ` => ${d.replace.path} ${d.replace.version}` : ""}`,
+-            ),
+-            ...(buildInfo?.settings ?? []).map((x) => `  build ${x.key}=${x.value}`),
 -            ...p.items.map((x) => `  ${x.entry}  ${x.name}`),
-+            ...p.items.map((x) => `  ${x.entry ?? "-"}  ${x.name}`),
-           ].join("\n")
+-          ].join("\n")
 -        : `${f.rel}: not a Go binary (no build information and no pclntab)`,
-+        : `${f.rel}: ${unsearched ? "not known to be" : "not"} a Go binary (no build information and no pclntab)`,
++      data: { file: f.rel, go, buildInfo, carried, pclntab: fns?.version ?? null, items: p.items, page: p.page },
++      text: text.join("\n"),
        coverage: limitations.length ? "partial" : "complete",
        limitations: capNotes(limitations),
      };
@@ -42979,9 +43050,19 @@ index 288445f..0faa4bf 100644
  
  /** runUnbudgeted, with the result within the budget. */
 diff --git a/apps/reax/src/ops/rust.ts b/apps/reax/src/ops/rust.ts
-index 03f95c1..d3e8c5d 100644
+index 03f95c1..94695d2 100644
 --- a/apps/reax/src/ops/rust.ts
 +++ b/apps/reax/src/ops/rust.ts
+@@ -1,7 +1,7 @@
+ // inventory.rust: a Rust binary's cargo-auditable dependency list (.dep-v0) and the toolchain's
+ // marks (the rustc commit), so a Rust binary built without cargo-auditable is still named Rust
+-// and a non-Rust file is reported absent, with the scope that was read (leanrea LEAN-T13, rea
+-// REA-C14). Every bound is a named constant in src/readers/rust.ts.
++// when it holds one, and a file with none is reported absent, with the scope that was read
++// (leanrea LEAN-T13, rea REA-C14). Every bound is a named constant in src/readers/rust.ts.
+ import { NATIVE_CAP } from "@re4exa/core/probes/builtin/elf";
+ import { IDENTIFY_HEAD, identifyBytes } from "@re4exa/core/probes/builtin/identify";
+ import "../errors.ts";
 @@ -30,6 +30,9 @@ const ALL = ["linux", "darwin", "win32"] as const;
  
  export const NO_DEPS = "no dependency data (built without cargo-auditable)";
@@ -43008,12 +43089,39 @@ index 03f95c1..d3e8c5d 100644
        limitations.push(
          m.scope.bytes < caps.markers
            ? `${pre}read-only data runs past the end of the file; the marker scan could not read it whole`
+@@ -112,7 +122,7 @@ export function rustInventory(
+     : rust
+       ? NO_DEPS
+       : rust === false
+-        ? "absent: no .dep-v0 section and no Rust marker in the scope read"
++        ? "absent: no .dep-v0 section and no Rust marker in the scope read (Rust built without panic messages can leave none)"
+         : "unknown: the scope could not be read whole";
+   return {
+     rust,
+@@ -129,7 +139,7 @@ export function rustInventory(
+ export const inventoryRust: Operation = {
+   tool: "inventory",
+   name: "inventory.rust",
+-  summary: `A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust. Bounded: ${RUST_INFLATE_CAP / 1048576} MiB inflated, ${RUST_PACKAGE_CAP} packages, ${RUST_EDGE_CAP} edges (${RUST_LISTED_DEPS_CAP} listed per package), ${RUST_MARKER_CAP / 1048576} MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.`,
++  summary: `A Rust binary's dependencies as cargo-auditable embeds them (.dep-v0 in ELF, PE, every Mach-O slice and wasm): format version, every package with version, source, kind, features and root flag, and the dependency edges as indices and names; and the rustc commit and other Rust marks, so a Rust binary without cargo-auditable is still named Rust when it holds one. Bounded: ${RUST_INFLATE_CAP / 1048576} MiB inflated, ${RUST_PACKAGE_CAP} packages, ${RUST_EDGE_CAP} edges (${RUST_LISTED_DEPS_CAP} listed per package), ${RUST_MARKER_CAP / 1048576} MiB of read-only data scanned; past a bound or on damage the result is partial. Packages page with offset and limit.`,
+   input: {
+     type: "object",
+     properties: {
+@@ -167,7 +177,7 @@ export const inventoryRust: Operation = {
+     return {
+       data: { file: t.rel, format, ...rest, items: p.items, page: p.page },
+       text: [
+-        `${t.rel}: ${r.rust === true ? "Rust" : r.rust === false ? "not Rust" : "Rust unknown"}; ${r.status}${r.rustc ? `; rustc commit ${r.rustc}` : ""}`,
++        `${t.rel}: ${r.rust === true ? "Rust" : r.rust === false ? "no mark of Rust" : "Rust unknown"}; ${r.status}${r.rustc ? `; rustc commit ${r.rustc}` : ""}`,
+         ...r.markers.map((m) => `  mark: ${m}`),
+         ...deps.map(
+           (s) =>
 @@ -177,7 +187,7 @@ export const inventoryRust: Operation = {
            (x) =>
              `  [${x.index}] ${x.name} ${x.version} (${x.source}${x.kind !== "runtime" ? `, ${x.kind}` : ""}${x.root ? ", root" : ""})${x.features.length ? ` features ${x.features.join(",")}` : ""}${x.dependsOn.length ? ` -> ${x.dependsOn.join(", ")}` : ""}`,
          ),
 -        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || "no read-only data"} (${s.scope.bytes} bytes${s.scope.complete ? "" : ", cut"})`).join("; ") || `no sections (${format})`}`,
-+        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || (s.scope.complete ? "no read-only data" : "read-only data without bytes in this file")} (${s.scope.bytes} bytes${s.scope.complete || !s.scope.sections.length ? "" : ", not all of the read-only data"})`).join("; ") || `no sections (${format})`}`,
++        `  scope: ${r.slices.map((s) => `${s.arch} ${s.scope.sections.join(" ") || (s.scope.complete ? "no read-only data" : format === "wasm" ? "sections not read" : "read-only data without bytes in this file")} (${s.scope.bytes} bytes${s.scope.complete || !s.scope.sections.length ? "" : ", not all of the read-only data"})`).join("; ") || `no sections (${format})`}`,
        ].join("\n"),
        coverage: limitations.length ? "partial" : "complete",
        limitations,
@@ -43811,7 +43919,7 @@ index 0000000..9be777f
 +  }
 +}
 diff --git a/apps/reax/src/readers/go.ts b/apps/reax/src/readers/go.ts
-index cfd1e97..d33c480 100644
+index cfd1e97..2e07518 100644
 --- a/apps/reax/src/readers/go.ts
 +++ b/apps/reax/src/readers/go.ts
 @@ -1,9 +1,10 @@
@@ -43825,11 +43933,11 @@ index cfd1e97..d33c480 100644
 +// (-ldflags=-s). From Go 1.18 on an entry is an offset from the start of the program's code, which
 +// the runtime's module data gives. Checked against Go's own debug/buildinfo and debug/gosym
 +// (scripts/oracle-go) and the symbol table go tool nm reads (bench/oracle/go.json).
-+import { type LayoutSlice, offsetFinder, type Region, rangeFinder } from "./layout.ts";
++import { fatSlices, type LayoutSlice, offsetFinder, type Region, rangeFinder } from "./layout.ts";
  import { NAME_CAP, Names } from "./limits.ts";
  
  export interface GoModule {
-@@ -14,7 +15,8 @@ export interface GoModule {
+@@ -14,30 +15,42 @@ export interface GoModule {
  }
  
  export interface GoBuildInfo {
@@ -43839,8 +43947,20 @@ index cfd1e97..d33c480 100644
    path: string | null;
    main: GoModule | null;
    deps: GoModule[];
-@@ -23,21 +25,21 @@ export interface GoBuildInfo {
+   settings: { key: string; value: string }[];
+ }
  
++/** The build information of another Go program that the file carries, as data or after its own end. Only records of
++ * Go 1.18 and later: those of Go 1.13 to 1.17 hold pointers, which mean nothing outside their own program, so they are
++ * not listed. */
++export interface GoCarried {
++  /** The file offset of its record. */
++  offset: number;
++  goVersion: string;
++  /** Null when the record gives none. */
++  path: string | null;
++}
++
  export interface GoFunc {
    name: string;
 -  entry: string;
@@ -43867,64 +43987,112 @@ index cfd1e97..d33c480 100644
  }
  
  function parseModinfo(text: string): Omit<GoBuildInfo, "goVersion"> {
-@@ -74,12 +76,13 @@ function parseModinfo(text: string): Omit<GoBuildInfo, "goVersion"> {
+@@ -74,16 +87,138 @@ function parseModinfo(text: string): Omit<GoBuildInfo, "goVersion"> {
  /** Longest module text read, in bytes. */
  const MODINFO_CAP = 1024 * 1024;
  
 -/** The build information, or null when the file has none (not a Go binary, or Go before 1.13).
 - * `unread` gets a note when the module text is cut. */
-+/** The build information, or null when the file has none (not a Go binary, or Go before 1.13): the
-+ * first that names a Go version, else the first that is there. `unread` gets a note when the module
-+ * text is cut. */
- export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string[] = []): GoBuildInfo | null {
+-export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string[] = []): GoBuildInfo | null {
++/** Most records of other programs listed. */
++export const MAX_CARRIED = 20;
++
++/** The sections named after the program's build information, in ELF and in Mach-O. */
++const BUILDINFO_NAMES = [".go.buildinfo", "__go_buildinfo"];
++/** A part of the file, up to `end`. */
++interface Span {
++  start: number;
++  end: number;
++}
++/** The part of the file a slice takes: all of it, but in a universal binary. */
++function extent(b: Uint8Array, s: LayoutSlice | null): Span {
++  const magic = b.length < 4 ? 0 : new DataView(b.buffer, b.byteOffset, 4).getUint32(0, false);
++  const fat = s && (magic === 0xcafebabe || magic === 0xcafebabf) && fatSlices(b).find((x) => x.offset === s.base);
++  return fat ? { start: fat.offset, end: Math.min(b.length, fat.offset + fat.size) } : { start: 0, end: b.length };
++}
++
++/** The sections named after the build information, and those of them that have bytes in the file. */
++function buildInfoSections(s: LayoutSlice, length: number): { named: Region[]; here: (Region & { offset: number })[] } {
++  const named = s.sections.filter((x) => BUILDINFO_NAMES.includes(x.name));
++  const has = (x: Region): x is Region & { offset: number } => x.offset !== null && x.fileSize > 0 && x.offset < length;
++  return { named, here: named.filter(has) };
++}
++
++/** These parts in file order, those that overlap or touch made one, so that no byte is searched twice. */
++function joined(parts: readonly Span[]): Span[] {
++  const out: Span[] = [];
++  for (const { start, end } of [...parts].sort((x, y) => x.start - y.start)) {
++    const last = out.at(-1);
++    if (last && start <= last.end) last.end = Math.max(last.end, end);
++    else out.push({ start, end });
++  }
++  return out;
++}
++
++/** Where Go's linker puts the program's own record: in the section named after it or, without one that has bytes, in what
++ * is loaded and writable. Data that a program embeds may hold the records of other programs. Where the file lists nothing
++ * that is loaded, a record anywhere is taken for its own. */
++function ownPlace(s: LayoutSlice | null, all: Span): Span[] {
++  const here = s ? buildInfoSections(s, all.end).here : [];
++  if (here.length) return joined(here.map((x) => ({ start: x.offset, end: x.offset + x.fileSize })));
++  const loaded = s ? loadedRegions(s) : [];
++  return loaded.length ? joined(loaded.filter((x) => x.writable)) : [all];
++}
++
++/** A build information record that starts at `at`. */
++interface InfoRecord {
++  at: number;
++  goVersion: string | null;
++  /** Its module text, or null when the address of that is not in the file. */
++  text: { at: number; length: number } | null;
++  /** False from Go 1.13 to 1.17, where it holds pointers to its two strings. */
++  inline: boolean;
++}
++
++/** The program's build information, null when it has none (not a Go program, or Go before 1.13): of the records in its
++ * own place the first that names a Go version, else the first that is there. Any other that names a version is of a
++ * program the file carries: `carried` has the first MAX_CARRIED of them in file order, and `more` says there are others.
++ * With `others` false only the program's own place is searched. `unread` gets a note when a text is cut. */
++export function goRecords(
++  file: Uint8Array,
++  s: LayoutSlice | null,
++  unread: string[] = [],
++  others = true,
++): { own: GoBuildInfo | null; carried: GoCarried[]; more: boolean } {
++  const all = extent(file, s);
++  const b = file.subarray(0, all.end);
    const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
 -  // a file can hold any number of false headers: what each names is decoded only once it starts as a
 -  // Go version does
++  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
 +  // a file can hold any number of false headers: what each names is decoded only once the lengths
 +  // after it read and it starts as a Go version does
    const versionAt = (o: number, length: number): string | null => {
      if (length > NAME_CAP || !/^(go|devel)/.test(buf.toString("latin1", o, o + Math.min(length, 5)))) return null;
      return buf.toString("utf8", o, o + length);
-@@ -92,112 +95,450 @@ export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string
-     return parseModinfo(text.length >= 33 && text[text.length - 17] === "\n" ? text.slice(16, -16) : text);
    };
-   let offsetOf: ((addr: bigint) => number | null) | null = null;
-+  /** The module text of the first header that names no Go version. */
-+  let unnamed: { at: number; length: number } | null = null;
-   // the header is 16-byte aligned in its section; search the whole file, as the loader may place
-   // the section anywhere, and take the first header whose version string reads
-   for (let at = buf.indexOf(MAGIC); at >= 0; at = buf.indexOf(MAGIC, at + 1)) {
-     if (at + 32 > b.length) break;
-     const ptrSize = b[at + 14]!;
-     const flags = b[at + 15]!;
--    try {
--      if (flags & 2) {
--        // Go 1.18+: the version and the module text follow inline, each with a varint length
--        const v = uvarint(b, at + 32);
--        const vs = at + 32 + v.n;
--        const goVersion = versionAt(vs, v.v);
--        if (goVersion === null) continue;
--        const m = uvarint(b, vs + v.v);
--        return { goVersion, ...module(vs + v.v + m.n, m.v) };
++  let offsetOf: ((addr: bigint) => number | null) | null = null;
++  /** The record whose header is at `at`, or null when there is none. One that holds pointers is read only as the
++   * program's own. */
++  const infoAt = (at: number, own: boolean): InfoRecord | null => {
++    const ptrSize = b[at + 14]!;
++    const flags = b[at + 15]!;
 +    if (flags & 2) {
 +      // Go 1.18+: the version and the module text follow inline, each with a varint length
 +      const v = uvarint(b, at + 32);
 +      const vs = v && at + 32 + v.n;
 +      const m = v && uvarint(b, vs! + v.v);
-+      if (!m) continue;
++      if (!m) return null;
 +      const text = { at: vs! + v.v + m.n, length: m.v };
 +      const goVersion = versionAt(vs!, v.v);
-+      if (goVersion) return { goVersion, ...module(text.at, text.length) };
 +      // the first 14 bytes are not enough, as a program that looks for them holds them too: the
 +      // pointer size and Go's flags follow, then a version or at least a module text that is in the file
-+      if ((ptrSize === 4 || ptrSize === 8) && flags < 4 && (v.v > 0 || text.at + text.length <= b.length))
-+        unnamed ??= text;
-+      continue;
++      const whole = (ptrSize === 4 || ptrSize === 8) && flags < 4 && (v.v > 0 || text.at + text.length <= b.length);
++      return goVersion || whole ? { at, goVersion, text, inline: true } : null;
 +    }
 +    // Go 1.13-1.17: pointers to two Go string headers (data pointer, length)
-+    if (!s || (ptrSize !== 4 && ptrSize !== 8)) continue;
++    if (!own || !s || (ptrSize !== 4 && ptrSize !== 8)) return null;
 +    const big = (flags & 1) !== 0;
-+    const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
 +    const ptr = (o: number) => (ptrSize === 8 ? d.getBigUint64(o, !big) : BigInt(d.getUint32(o, !big)));
 +    offsetOf ??= offsetFinder(s);
 +    /** Where a string lies; null when its address is not in the file, undefined when its header is cut. */
@@ -43937,12 +44105,70 @@ index cfd1e97..d33c480 100644
 +    };
 +    const v = str(ptr(at + 16));
 +    const m = str(ptr(at + 16 + ptrSize));
-+    if (!v || m === undefined) continue;
++    if (!v || m === undefined) return null;
 +    const goVersion = versionAt(v.at, v.length);
-+    if (goVersion) return { goVersion, ...(m ? module(m.at, m.length) : parseModinfo("")) };
-+    if (v.at + v.length <= b.length) unnamed ??= m ?? { at: 0, length: 0 };
++    return goVersion || v.at + v.length <= b.length ? { at, goVersion, text: m, inline: false } : null;
++  };
++
++  const place = ownPlace(s, all);
++  let own: InfoRecord | null = null;
++  const found: InfoRecord[] = [];
++  let i = 0;
++  search: for (const { start, end } of others ? [all] : place) {
++    // a header starts in this part, and may end after it
++    const part = buf.subarray(0, end + MAGIC.length - 1);
++    for (let at = part.indexOf(MAGIC, start); at >= 0 && at + 32 <= b.length; at = part.indexOf(MAGIC, at + 1)) {
++      while (i < place.length && place[i]!.end <= at) i++;
++      const mine = i < place.length && place[i]!.start <= at;
++      const r = infoAt(at, mine);
++      if (!r) continue;
++      if (mine && !own?.goVersion && (r.goVersion || !own)) own = r;
++      else if (r.goVersion && r.inline && found.length <= MAX_CARRIED) found.push(r);
++      if (own?.goVersion && (!others || found.length > MAX_CARRIED)) break search;
++    }
 +  }
-+  return unnamed && { goVersion: null, ...module(unnamed.at, unnamed.length) };
++
+   const module = (o: number, length: number) => {
+     const n = Math.min(length, MODINFO_CAP, Math.max(0, b.length - o));
+     if (n < length) unread.push(`the module information is ${length} bytes; the first ${n} were read`);
+@@ -91,113 +226,473 @@ export function goBuildInfo(b: Uint8Array, s: LayoutSlice | null, unread: string
+     // the text is wrapped in 16-byte sentinels
+     return parseModinfo(text.length >= 33 && text[text.length - 17] === "\n" ? text.slice(16, -16) : text);
+   };
++  const names = new Names(b);
++  /** The path in a module text: it is in the first line, with or without a sentinel before it. */
++  const pathIn = (r: InfoRecord): string | null => {
++    const { at, length } = r.text!;
++    const stop = Math.min(at + length, b.length);
++    const o = [at + 16, at].find((x) => x + 5 <= stop && buf.toString("latin1", x, x + 5) === "path\t");
++    const line = o === undefined ? null : b.subarray(o + 5, Math.min(stop, o + 6 + NAME_CAP));
++    const n = line ? line.findIndex((x) => x === 9 || x === 10) : -1;
++    // the end of the line was not seen, or nothing where the line can start
++    if (at + length > stop && (line ? n < 0 : stop - at < 21))
++      unread.push(`the build information record at file offset ${r.at} is cut: its path is not whole`);
++    return o === undefined ? null : names.slice(o + 5, n < 0 ? stop - o - 5 : n);
++  };
++  const carried = found.slice(0, MAX_CARRIED).map((r) => ({ offset: r.at, goVersion: r.goVersion!, path: pathIn(r) }));
++  unread.push(...names.notes());
++  return {
++    own: own && { goVersion: own.goVersion, ...(own.text ? module(own.text.at, own.text.length) : parseModinfo("")) },
++    carried,
++    more: found.length > MAX_CARRIED,
++  };
++}
++
++/** The program's own build information, as goRecords gives it. */
++export const goBuildInfo = (b: Uint8Array, s: LayoutSlice | null, unread: string[] = []): GoBuildInfo | null =>
++  goRecords(b, s, unread, false).own;
++
++/** What tells a Go program by the names of its sections: `named` when one is named after its function table or its
++ * build information, with or without bytes in the file; `empty` is the name of the second when none of that name has any. */
++export function goSections(b: Uint8Array, s: LayoutSlice): { named: boolean; empty: string | null } {
++  const { named, here } = buildInfoSections(s, extent(b, s).end);
++  return {
++    named: named.length > 0 || pclntabSection(s) !== undefined,
++    empty: here.length ? null : (named[0]?.name ?? null),
++  };
 +}
 +
 +/** Go's function table: its header, and where it lies. */
@@ -44028,15 +44254,50 @@ index cfd1e97..d33c480 100644
 +}
 +
 +/** The regions of the file that are loaded, by file offset, each with its address. */
-+function loadedRegions(s: LayoutSlice): { start: number; end: number; addr: bigint }[] {
++function loadedRegions(s: LayoutSlice): { start: number; end: number; addr: bigint; writable: boolean }[] {
 +  const regions = s.segments.length
 +    ? s.segments.filter((g) => g.kind === "PT_LOAD" || g.kind.startsWith("LC_SEGMENT"))
 +    : s.sections;
 +  return regions.flatMap((g) =>
 +    g.offset !== null && g.addr && g.perms !== null && g.fileSize > 0
-+      ? [{ start: g.offset, end: g.offset + g.fileSize, addr: BigInt(g.addr) }]
++      ? [{ start: g.offset, end: g.offset + g.fileSize, addr: BigInt(g.addr), writable: g.perms[1] === "w" }]
 +      : [],
 +  );
++}
++
++/** Where the function table and the module data are looked for, which are both loaded: from the first loaded byte in the
++ * file to the last. A file, or a slice of one, whose tables list nothing is searched whole. */
++function searched(b: Uint8Array, s: LayoutSlice, loaded = loadedRegions(s)): { from: number; to: number } {
++  const all = extent(b, s);
++  const first = loaded.reduce((a, r) => Math.min(a, r.start), loaded.length ? b.length : all.start);
++  const to = loaded.length ? loaded.reduce((a, r) => Math.max(a, Math.min(r.end, b.length)), 0) : all.end;
++  return { from: first - (first % 8), to };
++}
++
++/** The file offset of the first function table of Go 1.2 to 1.15 in the loaded part of the file, or null. It starts with
++ * its magic in either byte order, two zeros, the size of the shortest instruction and that of a pointer. The number of
++ * functions follows, then an address and an offset for each, and the address where the last one ends. */
++export function oldTable(b: Uint8Array, s: LayoutSlice): number | null {
++  const { from, to } = searched(b, s);
++  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
++  const isTable = (at: number, le: boolean) => {
++    if (at + 8 > b.length || d.getUint32(at, le) !== 0xfffffffb || d.getUint16(at + 4) !== 0) return false;
++    const size = b[at + 7]!;
++    if (![1, 2, 4].includes(b[at + 6]!) || (size !== 4 && size !== 8) || at + 8 + 4 * size > b.length) return false;
++    const word = (i: number) => wordAt(d, at + 8 + i * size, size, le);
++    const n = Number(word(0));
++    return n > 0 && n <= MAX_FUNCS && at + 8 + (2 * n + 2) * size <= b.length && word(1) < word(3);
++  };
++  // the search starts at the byte 0xfb, which is rare: one that started at 0xff took more than twice as long
++  const part = Buffer.from(b.buffer, b.byteOffset, Math.min(b.length, to + 5));
++  const first = (bytes: number[], back: number, le: boolean, end: number) => {
++    const magic = Buffer.from(bytes);
++    for (let o = part.indexOf(magic, from); o >= 0 && o - back < end; o = part.indexOf(magic, o + 1))
++      if (o - back >= from && isTable(o - back, le)) return o - back;
++    return null;
++  };
++  const little = first([0xfb, 0xff, 0xff, 0xff, 0, 0], 0, true, to);
++  return first([0xfb, 0, 0], 3, false, little ?? to) ?? little;
 +}
 +
 +/** The addresses that hold code: the executable sections, or the executable segments of a file that
@@ -44073,7 +44334,22 @@ index cfd1e97..d33c480 100644
 +  to: number,
 +): { table: Pclntab; address: Address } | { why: string } {
 +  const forms = pointerForms(s);
-+  let offsetOf: ((addr: bigint) => number | null) | null = null;
+   let offsetOf: ((addr: bigint) => number | null) | null = null;
+-  // the header is 16-byte aligned in its section; search the whole file, as the loader may place
+-  // the section anywhere, and take the first header whose version string reads
+-  for (let at = buf.indexOf(MAGIC); at >= 0; at = buf.indexOf(MAGIC, at + 1)) {
+-    if (at + 32 > b.length) break;
+-    const ptrSize = b[at + 14]!;
+-    const flags = b[at + 15]!;
+-    try {
+-      if (flags & 2) {
+-        // Go 1.18+: the version and the module text follow inline, each with a varint length
+-        const v = uvarint(b, at + 32);
+-        const vs = at + 32 + v.n;
+-        const goVersion = versionAt(vs, v.v);
+-        if (goVersion === null) continue;
+-        const m = uvarint(b, vs + v.v);
+-        return { goVersion, ...module(vs + v.v + m.n, m.v) };
 +  let found: { table: Pclntab; address: Address; id: string } | null = null;
 +  let tried = 0;
 +  for (const size of [8, 4])
@@ -44258,11 +44534,8 @@ index cfd1e97..d33c480 100644
 +/** The program's function table and where its functions are, or null when no table can be read. */
 +function locate(b: Uint8Array, s: LayoutSlice): Located | null {
 +  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
-+  // the pclntab and the module data are both loaded; a file whose tables list nothing is searched whole
 +  const loaded = loadedRegions(s);
-+  const first = loaded.reduce((a, r) => Math.min(a, r.start), loaded.length ? b.length : 0);
-+  const from = first - (first % 8);
-+  const to = loaded.length ? loaded.reduce((a, r) => Math.max(a, Math.min(r.end, b.length)), 0) : b.length;
++  const { from, to } = searched(b, s, loaded);
 +  const found: Pclntab[] = [];
 +  let tables = 0;
 +  const add = (at: number) => {
@@ -44297,7 +44570,8 @@ index cfd1e97..d33c480 100644
 +/** Every function in the pclntab (Go 1.16+), in table order. `unread` says what could not be read,
 + * and when the addresses could not be found or confirmed. `version` is null when a section is named
 + * after the table and holds none that can be read; the result is null when there is no such section
-+ * either. */
++ * either. `at` is the table's file offset, null when none was read, and `confirmed` is true when module
++ * data points at the table. */
  export function goFunctions(
    b: Uint8Array,
    s: LayoutSlice,
@@ -44323,7 +44597,7 @@ index cfd1e97..d33c480 100644
 -  if (nfunc > 4_000_000 || functab >= b.length || funcname >= b.length) return null;
 -  const funcs: GoFunc[] = [];
 -  const entSize = v118 ? 8 : 2 * ptrSize;
-+): { funcs: GoFunc[]; version: string | null; unread: string[] } | null {
++): { funcs: GoFunc[]; version: string | null; unread: string[]; at: number | null; confirmed: boolean } | null {
 +  let at = locate(b, s);
 +  if (at?.linked && !at.address) {
 +    const copy = relocated(b, s);
@@ -44333,10 +44607,11 @@ index cfd1e97..d33c480 100644
 +    const name = pclntabSection(s)?.name;
 +    if (name === undefined) return null;
 +    const why = `the section ${name} could not be read as a function table of Go 1.16 or later: its functions are not listed`;
-+    return { funcs: [], version: null, unread: [why] };
++    return { funcs: [], version: null, unread: [why], at: null, confirmed: false };
 +  }
 +  const { d, table: t, tables, why, linked } = at;
 +  let { address } = at;
++  const confirmed = address !== null;
    const unread: string[] = [];
 +  if (!address && tables > 1) {
 +    const tried = tables > MAX_TABLES ? ` (the first ${MAX_TABLES} were tried)` : "";
@@ -44419,10 +44694,10 @@ index cfd1e97..d33c480 100644
 +    unread.push(`${differ} functions have no address: their entries in the table and in their own records differ`);
 +  if (noRecord) unread.push(`${noRecord} functions have no name: their records lie past the end of the file`);
 +  if (noName) unread.push(`${noName} functions have no name: their name offsets lie outside the pclntab's name table`);
-+  return { funcs, version: t.version, unread: [...unread, ...names.notes()] };
++  return { funcs, version: t.version, unread: [...unread, ...names.notes()], at: t.at, confirmed };
  }
 diff --git a/apps/reax/src/readers/layout.ts b/apps/reax/src/readers/layout.ts
-index 487c09b..c203354 100644
+index 487c09b..1def995 100644
 --- a/apps/reax/src/readers/layout.ts
 +++ b/apps/reax/src/readers/layout.ts
 @@ -2,10 +2,11 @@
@@ -44643,7 +44918,71 @@ index 487c09b..c203354 100644
  }
  
  // ------------------------------------------------------------------------------------------ wasm
-@@ -715,53 +759,197 @@ export function rvaToOffset(s: LayoutSlice): (rva: number) => number | null {
+@@ -536,11 +580,31 @@ function leb(b: Uint8Array, o: number): { v: number; n: number } {
+   throw new Error("a section size is longer than 5 bytes");
+ }
+ 
++/** Why the sections of a file that starts as a module does are not read, or null for a core module. */
++function wasmUnread(b: Uint8Array): string | null {
++  if (b.length < 8) return "the file ends inside its 8-byte header";
++  const version = new Bytes(b, true).u32(4);
++  if (version === 1) return null;
++  // the upper half is the layer: 0 for a module, 1 for a component, which numbers its sections otherwise
++  return version >>> 16 === 1
++    ? "this is a WebAssembly component, not a core module: its sections were not read"
++    : `WebAssembly version ${version}, not 1: its sections were not read`;
++}
++
++/** The sections that must have as many entries as another, which the core specification asks of a module. */
++const WASM_PAIRS = [
++  { type: 3, lists: (n: number) => `the function section lists ${n} functions`, other: 10, name: "code" },
++  { type: 12, lists: (n: number) => `the data count section announces ${n} data segments`, other: 11, name: "data" },
++];
++
+ function wasmLayout(b: Uint8Array): LayoutSlice {
+   const names = new Names(b);
+-  const notes: string[] = [];
++  const unread = wasmUnread(b);
++  const notes: string[] = unread ? [unread] : [];
+   const sections: Region[] = [];
+-  let o = 8;
++  /** The entries of the sections in WASM_PAIRS, by type. NaN when a count cannot be read: no comparison with it holds. */
++  const entries = new Map<number, number>();
++  let o = unread ? b.length : 8;
+   while (o < b.length) {
+     if (sections.length >= MAX) {
+       notes.push(`more than ${MAX} sections; the first ${MAX} are listed`);
+@@ -567,6 +631,14 @@ function wasmLayout(b: Uint8Array): LayoutSlice {
+       } catch {
+         notes.push(`custom section ${sections.length} has no readable name`);
+       }
++    } else if (WASM_PAIRS.some((x) => x.type === id || x.other === id)) {
++      let count = Number.NaN;
++      try {
++        count = leb(b.subarray(0, payload + size.v), payload).v;
++      } catch {
++        notes.push(`section ${sections.length} (${name}) has no readable number of entries`);
++      }
++      entries.set(id, (entries.get(id) ?? 0) + count);
+     }
+     sections.push({
+       index: sections.length,
+@@ -583,6 +655,14 @@ function wasmLayout(b: Uint8Array): LayoutSlice {
+     });
+     o = payload + size.v;
+   }
++  for (const { type, lists, other, name } of WASM_PAIRS) {
++    const n = entries.get(type) ?? 0;
++    const m = entries.get(other);
++    if (entries.has(type) && m !== undefined && (n < m || n > m)) notes.push(`${lists(n)}, the ${name} section ${m}`);
++    // where the loop stopped early a note says so, and that section may be in what was not read
++    if (n > 0 && m === undefined && o === b.length)
++      notes.push(`${lists(n)}, but there is no ${name} section: the file is cut or damaged`);
++  }
+   return {
+     arch: "wasm32",
+     base: 0,
+@@ -715,53 +795,197 @@ export function rvaToOffset(s: LayoutSlice): (rva: number) => number | null {
    };
  }
  
@@ -44737,8 +45076,7 @@ index 487c09b..c203354 100644
 +    }),
 +  );
 +}
- 
--/** The file offset an address maps to, through the regions that load bytes from the file. */
++
 +/** A lookup, by binary search, of the first of these regions that has an address in as many bytes as `length` says. */
 +const regionFinder = (regions: readonly Region[], length: (x: Region) => number) =>
 +  rangeFinder(
@@ -44781,7 +45119,8 @@ index 487c09b..c203354 100644
 +    return { offset, region, section: some && at ? at.region : null };
 +  };
 +}
-+
+ 
+-/** The file offset an address maps to, through the regions that load bytes from the file. */
 +/** The file offset an address maps to, the region that loads it, and the section of that region that has it. */
  export function addressToOffset(
    s: LayoutSlice,
@@ -45853,7 +46192,7 @@ index 0000000..5b52e19
 +  };
 +}
 diff --git a/apps/reax/src/readers/rust.ts b/apps/reax/src/readers/rust.ts
-index dfa4024..32c2a70 100644
+index dfa4024..686101a 100644
 --- a/apps/reax/src/readers/rust.ts
 +++ b/apps/reax/src/readers/rust.ts
 @@ -10,7 +10,7 @@
@@ -45881,8 +46220,8 @@ index dfa4024..32c2a70 100644
    markers: string[];
 -  /** The sections the scan read and how many bytes; complete is false when the cap or the
 -   * end of the file cut it. */
-+  /** The sections the scan read and how many bytes; complete is false when it was `cut`, and when there are
-+   * sections in `absent`. */
++  /** The sections the scan read and how many bytes; complete is false when it was `cut`, when there are
++   * sections in `absent`, and when the sections of a wasm file were not read. */
    scope: { sections: string[]; bytes: number; complete: boolean };
 +  /** True when the cap or the end of the file cut the scan. */
 +  cut: boolean;
@@ -46150,7 +46489,7 @@ index dfa4024..32c2a70 100644
      scope.bytes += n;
      // only the section's own bytes: a search to the end of the file would run once per section
      const held = buf.subarray(start, end);
-@@ -377,5 +403,8 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
+@@ -377,5 +403,10 @@ export function rustMarkers(b: Uint8Array, s: LayoutSlice, format: string, cap =
        add("rustc in the producers section");
    }
    if (rustc) add("the rustc commit in /rustc/<commit>/ paths");
@@ -46158,10 +46497,12 @@ index dfa4024..32c2a70 100644
 +  const cut = !scope.complete;
 +  if (scope.bytes && markers.length) absent.length = 0;
 +  if (absent.length) scope.complete = false;
++  // wasmLayout lists none and says why: a component, for one
++  if (format === "wasm" && !s.sections.length && s.notes.length) scope.complete = false;
 +  return { rustc, rustcVersion, markers, scope, cut, absent };
  }
 diff --git a/apps/reax/src/readers/symbols.ts b/apps/reax/src/readers/symbols.ts
-index 4a87159..9044b48 100644
+index 4a87159..cd368f1 100644
 --- a/apps/reax/src/readers/symbols.ts
 +++ b/apps/reax/src/readers/symbols.ts
 @@ -1,19 +1,37 @@
@@ -46999,7 +47340,7 @@ index 4a87159..9044b48 100644
  }
  
  // ---------------------------------------------------------------------------------------- Mach-O
-@@ -658,48 +848,50 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
+@@ -658,48 +848,54 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
    const symbols: Sym[] = [];
    if (symtab) {
      const ent = is64 ? 16 : 12;
@@ -47050,6 +47391,10 @@ index 4a87159..9044b48 100644
        });
      }
      if (noName) unread.push(`${noName} names of the symbol table lie outside its string table or the file`);
++    if (symbols.length && symtab.strsize && !r.ok(symtab.stroff, symtab.strsize))
++      unread.push(
++        `the string table runs past the end of the ${b.length < all.length ? "slice" : "file"}: a name in it may be cut short`,
++      );
 +    if (noSize) unread.push(`${noSize} common symbols have a size of 2^53 bytes or more, which is not given`);
 +    if (stabs) notes.push(`${stabs} debugger entries (stabs) of the symbol table are not listed`);
    } else notes.push("no LC_SYMTAB");
@@ -47066,7 +47411,7 @@ index 4a87159..9044b48 100644
    if (starts && starts.size > 0) {
      // ULEB deltas from the start of __TEXT
      const text = s.segments.find((g) => g.name === "__TEXT");
-@@ -713,15 +905,18 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
+@@ -713,15 +909,18 @@ function machoSymbols(all: Uint8Array, s: LayoutSlice, size: number): SymbolSlic
          if (d.v === 0) break;
          a += BigInt(d.v);
          procs.push({ addr: a, size: null, name: null, source: "function-starts" });
@@ -47086,20 +47431,21 @@ index 4a87159..9044b48 100644
      unread: capNotes([...unread, ...r.names.notes()]),
      notes,
    };
-@@ -739,8 +934,10 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+@@ -739,8 +938,11 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
      if (p + l.n + l.v > end) throw new Error("a name runs past its table");
      return { s: text.slice(p + l.n, l.v), n: l.n + l.v };
    };
 -  let importedFuncs = 0;
 -  const exportNames = new Map<number, string>();
-+  /** The imported functions, whose indices come before those of the functions defined here. */
-+  const imported: Sym[] = [];
++  /** The imports of each kind, whose indices come before those of what is defined here, functions first. */
++  const imports: Sym[][] = [[], [], [], [], []];
++  const imported = imports[0]!;
 +  /** Every name each function is exported by, in file order. */
 +  const exportNames = new Map<number, string[]>();
    const names = new Map<number, string>();
    const bodies: { offset: number; size: number }[] = [];
    for (const sec of s.sections) {
-@@ -762,7 +959,6 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+@@ -762,7 +964,6 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
            const kind = b[p++]!;
            if (kind === 0) {
              p += uleb(b, p).n;
@@ -47107,7 +47453,7 @@ index 4a87159..9044b48 100644
            } else if (kind === 1) {
              p++;
              const f = b[p++]!;
-@@ -777,7 +973,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+@@ -777,7 +978,7 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
              p++;
              p += uleb(b, p).n;
            } else throw new Error(`import kind ${kind}`);
@@ -47116,18 +47462,18 @@ index 4a87159..9044b48 100644
              name: field.s,
              addr: null,
              size: null,
-@@ -789,7 +985,9 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+@@ -789,7 +990,9 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
              version: null,
              versionHidden: false,
              library: mod.s,
 -          });
 +          };
 +          symbols.push(sym);
-+          if (kind === 0) imported.push(sym);
++          imports[kind]!.push(sym);
          }
        } else if (sec.type === 7) {
          const count = uleb(b, p);
-@@ -801,8 +999,11 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+@@ -801,21 +1004,26 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
            const kind = b[p++]!;
            const idx = uleb(b, p);
            p += idx.n;
@@ -47137,11 +47483,29 @@ index 4a87159..9044b48 100644
 +            const same = exportNames.get(idx.v);
 +            if (same) same.push(n.s);
 +            else exportNames.set(idx.v, [n.s]);
-+          } else
++          } else {
++            const from = imports[kind]?.[idx.v];
              symbols.push({
                name: n.s,
                addr: null,
-@@ -857,27 +1058,51 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
+               size: null,
+               kind: kind === 3 ? "object" : "other",
+               bind: "global",
+-              defined: true,
+-              section: kind === 3 ? "GLOBAL" : kind === 2 ? "MEMORY" : kind === 1 ? "TABLE" : null,
++              defined: !from,
++              section: from ? null : kind === 3 ? "GLOBAL" : kind === 2 ? "MEMORY" : kind === 1 ? "TABLE" : null,
+               source: "export",
+               version: null,
+               versionHidden: false,
+-              library: null,
++              library: from ? from.library : null,
+             });
++          }
+         }
+       } else if (sec.type === 10) {
+         const count = uleb(b, p);
+@@ -857,27 +1065,51 @@ function wasmSymbols(b: Uint8Array, s: LayoutSlice): SymbolSlice {
      }
    }
    const procedures: Procedure[] = [];
@@ -47207,7 +47571,7 @@ index 4a87159..9044b48 100644
    ];
    return { arch: s.arch, symbols, procedures, unread: capNotes([...unread, ...text.notes()]), notes };
  }
-@@ -896,7 +1121,8 @@ export function symbols(b: Uint8Array, format: string): SymbolSlice[] {
+@@ -896,7 +1128,8 @@ export function symbols(b: Uint8Array, format: string): SymbolSlice[] {
        const fat = magic === 0xcafebabe || magic === 0xcafebabf ? fatSlices(b) : null;
        return slices.map((s, i) => {
          const size = fat ? fat[i]!.size : b.length;
@@ -47219,16 +47583,17 @@ index 4a87159..9044b48 100644
        });
 diff --git a/apps/reax/src/readers/unread.ts b/apps/reax/src/readers/unread.ts
 new file mode 100644
-index 0000000..e5f1d1b
+index 0000000..9ad253d
 --- /dev/null
 +++ b/apps/reax/src/readers/unread.ts
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,114 @@
 +// Tables that say where functions start and that the symbol reader does not read: the unwind tables of a
 +// Mach-O file, the compressed symbol table and ARM's unwind table of an ELF file, and Go's own function
 +// table. Where no table that is read lists a file's functions, the result names these and is partial. Which
 +// of them have an entry was checked with llvm-dwarfdump --eh-frame, llvm-objdump --unwind-info, readelf -u,
-+// and xz with llvm-nm. A PE file names no section after Go's table: there Go's build information tells of it.
-+import { goBuildInfo } from "./go.ts";
++// and xz with llvm-nm. A PE file names no section after Go's table: there Go's build information tells of it or, where
++// there is none, as before Go 1.13, the table itself.
++import { goBuildInfo, oldTable } from "./go.ts";
 +import type { LayoutSlice, Region } from "./layout.ts";
 +
 +/** What is said of such tables. `here`: they have bytes in this file, not only a header, as in a dSYM. */
@@ -47327,12 +47692,13 @@ index 0000000..e5f1d1b
 +}
 +
 +/** What to say of Go's function table in a PE file, where no section is named after it: a program whose build information
-+ * names a Go version has one. The unwind table that is read there (.pdata) need not list every function. inventory.go
-+ * reads the table of Go 1.16 and later. */
++ * names a Go version has one, and without build information, which Go before 1.13 does not write, a table of Go 1.2 to
++ * 1.15 is looked for. The unwind table that is read there (.pdata) need not list every function. inventory.go reads the
++ * table of Go 1.16 and later. */
 +export function goTableOfPe(b: Uint8Array, s: LayoutSlice): string[] {
-+  const version = goBuildInfo(b, s)?.goVersion;
-+  if (!version) return [];
-+  const here = /^go1\.(\d|1[0-5])(?!\d)/.test(version) ? "" : " here: use inventory.go";
++  const own = goBuildInfo(b, s);
++  if (own ? !own.goVersion : oldTable(b, s) === null) return [];
++  const here = !own || /^go1\.(\d|1[0-5])(?!\d)/.test(own.goVersion!) ? "" : " here: use inventory.go";
 +  return [`the Go function table also has function starts and was not read${here}`];
 +}
 diff --git a/apps/reax/test/cli-envelope.test.ts b/apps/reax/test/cli-envelope.test.ts
@@ -48099,18 +48465,20 @@ index 0000000..f2e7320
 +  });
 +});
 diff --git a/apps/reax/test/coverage-honest.test.ts b/apps/reax/test/coverage-honest.test.ts
-index 692bec2..952155b 100644
+index 692bec2..bd3f843 100644
 --- a/apps/reax/test/coverage-honest.test.ts
 +++ b/apps/reax/test/coverage-honest.test.ts
-@@ -11,6 +11,7 @@ import { deflateSync } from "node:zlib";
+@@ -10,7 +10,9 @@ import { test } from "node:test";
+ import { deflateSync } from "node:zlib";
  import { isCoreError } from "@re4exa/core/errors";
  import { createProbeEngine } from "@re4exa/core/probes/engine";
++import { makeWasm } from "@re4exa/core/testing/gen";
  import { openTemp } from "@re4exa/core/testing/helpers";
 +import { FACTS_ELF, FACTS_MACHO, OBJECT_FIXTURE, SLICES_FIXTURE } from "../scripts/extra-fixtures.ts";
  import { reaxProbes } from "../src/ops/probes.ts";
  import { OPERATIONS, runOperation } from "../src/ops/registry.ts";
  import { closePm } from "../src/pm/db.ts";
-@@ -33,6 +34,18 @@ const DLL = "lib-x86_64-windows-gnu-s.dll";
+@@ -33,6 +35,18 @@ const DLL = "lib-x86_64-windows-gnu-s.dll";
  const ELF = "hello-x86_64-linux-gnu.2.28-g";
  const MACHO = "hello-aarch64-macos-g";
  const NOWHERE = 0x7ffffff0;
@@ -48129,7 +48497,7 @@ index 692bec2..952155b 100644
  /** The operations that read the same symbol slices. */
  const SLICE_OPS = ["inventory.overview", "inventory.symbols", "inventory.procedures"];
  
-@@ -112,7 +125,9 @@ const noDelay = () =>
+@@ -112,7 +126,9 @@ const noDelay = () =>
      b.writeUInt32LE(64, pe(b).dir(13) + 4);
    });
  
@@ -48140,7 +48508,7 @@ index 692bec2..952155b 100644
    let stripped = 0;
    let n = 0;
    for (const { dir, f } of FIXTURES)
-@@ -124,7 +139,19 @@ test("[+RX-1/coverage-overview] an intact file is complete in overview, symbols
+@@ -124,7 +140,19 @@ test("[+RX-1/coverage-overview] an intact file is complete in overview, symbols
          assert.ok(isCoreError(e, "bad_request"), `${op} ${f}: ${(e as Error).message}`);
          continue; // a model file or an archive
        }
@@ -48161,7 +48529,7 @@ index 692bec2..952155b 100644
        if (r.limitations.some((l) => /stripped/.test(l))) stripped++;
        n++;
      }
-@@ -220,6 +247,14 @@ test("[-RX-1/coverage-overview] a declared table that was not read makes overvie
+@@ -220,6 +248,14 @@ test("[-RX-1/coverage-overview] a declared table that was not read makes overvie
          assert.equal(r.coverage, "partial", `${op}: ${what}`);
          assert.match(r.limitations.join("\n"), note, `${op}: ${what}`);
        }
@@ -48176,7 +48544,7 @@ index 692bec2..952155b 100644
      // no procedures found, and no claim that there are none
      for (const b of [arm64(), noPdata()]) {
        const r = await run("inventory.overview", b);
-@@ -745,7 +780,7 @@ test("[-RX-1/coverage-overview] a safetensors header that repeats a name in one
+@@ -745,7 +781,7 @@ test("[-RX-1/coverage-overview] a safetensors header that repeats a name in one
    });
  });
  
@@ -48185,6 +48553,54 @@ index 692bec2..952155b 100644
    const p = '"name":"b","version":"1.0.0","source":"local"';
    const rust = (doc: string) => sharedElf({ n: 2, type: 1, entsize: 0, name: ".dep-v0", data: deflateSync(doc) });
    await withDir(async (run) => {
+@@ -1005,3 +1041,47 @@ test("[-RX-1/note-amplification] an address's section is found by a sorted looku
+     assert.ok(ms < 8000, `${Math.round(ms)} ms`);
+   });
+ });
++
++test("[-RX-1/coverage-overview] no operation says complete about what is in a WebAssembly component, a file of another version or one that ends in its header: each says that the sections were not read, or refuses the file; only those that read bytes are complete", async () => {
++  const args: Record<string, Any> = {
++    "read.symbol": { name: "run" },
++    "read.address": { offset: 0 },
++    "search.bytes": { hex: "00 61" },
++  };
++  const bytes = ["identify.file", "read.bytes", "read.strings", "search.bytes"];
++  const own = ["go", "macho", "model", "notes", "pe", "resources"].map((x) => `inventory.${x}`);
++  // session.index stores nothing of such a file, so search.symbols has nothing to search
++  const refusing = [
++    ...own,
++    "inventory.native",
++    "inventory.overview",
++    "read.address",
++    "search.symbols",
++    "session.index",
++  ];
++  const module = Buffer.from(makeWasm());
++  const version = (...v: number[]) => Buffer.from([0, 0x61, 0x73, 0x6d, ...v]);
++  await withDir(async (run) => {
++    for (const [b, why] of [
++      // section 1 of a component is a whole module
++      [
++        Buffer.concat([version(0x0d, 0, 1, 0), Buffer.from([1, module.length]), module]),
++        "this is a WebAssembly component, not a core module: its sections were not read",
++      ],
++      [
++        Buffer.concat([version(2, 0, 0, 0), module.subarray(8)]),
++        "WebAssembly version 2, not 1: its sections were not read",
++      ],
++      [version(1, 0), "the file ends inside its 8-byte header"],
++    ] as const) {
++      const answers: Record<string, string[]> = { complete: [], refused: [] };
++      for (const op of OPERATIONS) {
++        const r = await attempt(() => run(op.name, b, args[op.name] ?? {}), op.name);
++        if (!r) answers.refused!.push(op.name);
++        else if (r.coverage === "complete") answers.complete!.push(op.name);
++        else assert.match(r.limitations[0]!, new RegExp(`^(wasm32: )?${why}$`), op.name);
++      }
++      assert.deepEqual([answers.complete!.sort(), answers.refused!.sort()], [bytes, refusing.sort()], why);
++    }
++  });
++});
 diff --git a/apps/reax/test/coverage-limits.test.ts b/apps/reax/test/coverage-limits.test.ts
 index 0c0dae4..7aeb1b8 100644
 --- a/apps/reax/test/coverage-limits.test.ts
@@ -50321,7 +50737,7 @@ index 4b0b222..cf3237f 100644
    // the real home
    const home = mkdtempSync(join(tmpdir(), "reax-home-"));
 diff --git a/apps/reax/test/formats.test.ts b/apps/reax/test/formats.test.ts
-index 7684cd7..574814c 100644
+index 7684cd7..8551932 100644
 --- a/apps/reax/test/formats.test.ts
 +++ b/apps/reax/test/formats.test.ts
 @@ -170,6 +170,57 @@ test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] [-leanrea/LEAN-C28] a no
@@ -50344,9 +50760,9 @@ index 7684cd7..574814c 100644
 +  return b;
 +}
 +
-+test("[-rea.tool/inspect_go_binary] a PE file that lists a program's code without its bytes, as one with only the debug information of a Go program does, is not said to be no Go binary: it was not searched, which the result says", async () => {
++test("[-rea.tool/inspect_go_binary] a PE file that lists a program's code without its bytes, as one with only the debug information of a Go program does, is not said to be no Go binary: it is not known, and the result says that it could not be searched in full", async () => {
 +  const NOT_SEARCHED =
-+    "the program's code and data have no bytes in this file, so it was not searched for Go's build information and function table";
++    "the program's code has no bytes in this file, so it could not be searched in full for Go's build information and function table";
 +  const go = readFileSync(join(EXTRA, "go-hello-x86_64-windows.exe"));
 +  const hello = readFileSync(join(BIN, "hello-x86_64-windows-gnu-s.exe"));
 +  const [EXECUTE, FLAGS] = [0x20000000, 36];
@@ -50355,11 +50771,11 @@ index 7684cd7..574814c 100644
 +    const ask = async (b: Buffer) => {
 +      writeFileSync(join(dir, "x"), b);
 +      const r = await runOperation("inventory.go", { path: "x" }, { workspace: dir });
-+      return [(r.data as Any).go, r.coverage, r.limitations, /: (not .*) \(no build/.exec(r.text)?.[1]];
++      return [(r.data as Any).go, r.coverage, r.limitations, r.text];
 +    };
-+    const no = [false, "complete", [], "not a Go binary"];
++    const no = [false, "complete", [], "x: not a Go binary (no build information and no pclntab)"];
 +    for (const b of [headersOnly(go), headersOnly(hello)])
-+      assert.deepEqual(await ask(b), [false, "partial", [NOT_SEARCHED], "not known to be a Go binary"]);
++      assert.deepEqual(await ask(b), [null, "partial", [NOT_SEARCHED], "x: not known to be a Go binary"]);
 +    assert.deepEqual(await ask(hello), no, "a program that is none");
 +    // no code is listed, as in a DLL that holds only resources, or its section is empty
 +    const data = headersOnly(go, (h) => h.writeUInt32LE((h.readUInt32LE(FLAGS) & ~EXECUTE) >>> 0, FLAGS));
@@ -50392,10 +50808,10 @@ index 7684cd7..574814c 100644
        .data as { page: { total: number } };
 diff --git a/apps/reax/test/go-address.test.ts b/apps/reax/test/go-address.test.ts
 new file mode 100644
-index 0000000..1788fe3
+index 0000000..11ccf44
 --- /dev/null
 +++ b/apps/reax/test/go-address.test.ts
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,727 @@
 +// Where the functions of a Go program are: inventory.go against the symbol table that `go tool nm`
 +// reads (bench/oracle/go.json, from scripts/oracle.ts), and what it says when the file does not tell.
 +// No test runs Go. Files that no toolchain here makes are built from bytes, or by changing a fixture.
@@ -50845,8 +51261,18 @@ index 0000000..1788fe3
 +const C = readFileSync(join(import.meta.dirname, "..", "fixtures", "bin", "hello-x86_64-linux-gnu.2.28-s"));
 +
 +test("[-RX-1/go-addresses] build information that names no Go version is enough to call a program a Go program, and the result is partial", async () => {
-+  // the version is empty, and so is the module text
-+  const empty = await inventory(Buffer.concat([C, blob([8, 2, ...ZEROS, 0, 0])]));
++  // the version is empty, and so is the module text; the record is in data that is loaded and writable, as the program's
++  // own is
++  const at = (C.length + 4095) & ~4095;
++  const own = blob([8, 2, ...ZEROS, 0, 0]);
++  const loaded = Buffer.concat([C, Buffer.alloc(at - C.length), own]);
++  let p = 64;
++  while (loaded.readUInt32LE(p) !== 4) p += 56; // PT_NOTE becomes the PT_LOAD of the added bytes
++  loaded.writeUInt32LE(1, p);
++  loaded.writeUInt32LE(6, p + 4);
++  for (const [k, v] of [at, 0x7000_0000, 0x7000_0000, own.length, own.length].entries())
++    loaded.writeBigUInt64LE(BigInt(v), p + 8 + k * 8);
++  const empty = await inventory(loaded);
 +  assert.deepEqual([empty.data.go, empty.coverage], [true, "partial"]);
 +  assert.equal(empty.notes, `${NO_VERSION}\n${NO_TABLE}`);
 +  // it does not hide build information further on that names one
@@ -51112,6 +51538,459 @@ index 0000000..1788fe3
 +  const unread: string[] = [];
 +  const none = quick("no Go version", () => goBuildInfo(Buffer.alloc(16 * MB, info), null, unread));
 +  assert.deepEqual([none?.goVersion, unread.length], [null, 1]);
++});
+diff --git a/apps/reax/test/go-carried.test.ts b/apps/reax/test/go-carried.test.ts
+new file mode 100644
+index 0000000..f39a3b4
+--- /dev/null
++++ b/apps/reax/test/go-carried.test.ts
+@@ -0,0 +1,447 @@
++// Whose Go information inventory.go gives: a program's own build information, that of other Go programs its file carries,
++// and what is said when nothing ties a function table to the program. What a program that carries another must answer is
++// what Go's own debug/buildinfo says of the program (bench/oracle/go.json, from scripts/oracle.ts). No test runs Go: the
++// carriers are made from the committed programs, and records and tables from bytes.
++import assert from "node:assert/strict";
++import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { runOperation } from "../src/ops/registry.ts";
++import { goBuildInfo, goRecords, oldTable } from "../src/readers/go.ts";
++import { layout } from "../src/readers/layout.ts";
++import { EXEC, elf } from "./elf-file.ts";
++
++// biome-ignore lint/suspicious/noExplicitAny: operation data is JSON
++type Any = any;
++const REAX = join(import.meta.dirname, "..");
++const KEYS = JSON.parse(readFileSync(join(REAX, "bench", "oracle", "go.json"), "utf8")).files as Record<string, Any>;
++const extra = (f: string) => Buffer.from(readFileSync(join(REAX, "fixtures", "extra", f)));
++const [LINUX, WINDOWS, MACOS] = ["go-hello-x86_64-linux", "go-hello-x86_64-windows.exe", "go-symtab-aarch64-macos"];
++const C = readFileSync(join(REAX, "fixtures", "bin", "hello-x86_64-linux-gnu.2.28-s"));
++const EXE = readFileSync(join(REAX, "fixtures", "bin", "hello-x86_64-windows-gnu-s.exe"));
++const FIRST_SLICE = "only the first slice of a universal binary is read";
++const NO_START =
++  "the start of the code was not found (no module data that agrees with the pclntab was found): the functions are listed without addresses";
++const later = (at: number) =>
++  `a Go function table is at file offset ${at}, but no section is named after it and no module data points at it, so it is not known whether it is this program's`;
++const older = (at: number) =>
++  `a function table of Go 1.2 to 1.15 is at file offset ${at}; without build information or a section named after it, it is not known whether it is this program's`;
++
++/** Runs an operation on these bytes. */
++async function ask(b: Uint8Array, op = "inventory.go", args: Any = op === "inventory.go" ? { limit: 1 } : {}) {
++  const ws = mkdtempSync(join(tmpdir(), "reax-carried-"));
++  try {
++    writeFileSync(join(ws, "f"), b);
++    const r = await runOperation(op, { path: "f", ...args }, { workspace: ws, home: join(ws, "home") });
++    return { ...r, data: r.data as Any, lines: r.text.split("\n") };
++  } finally {
++    rmSync(ws, { recursive: true, force: true });
++  }
++}
++
++const varint = (v: number): number[] => (v < 0x80 ? [v] : [(v % 0x80) | 0x80, ...varint(Math.floor(v / 0x80))]);
++const MAGIC = Buffer.from("\xff Go buildinf:", "latin1");
++/** A record of Go 1.18 or later: 32 bytes, then the version and the module text, each after its length. `length` is what
++ * the record says of the text, when that is not so. */
++function record(version: string, text: string, length?: number[]): Buffer {
++  const body = Buffer.from(text, "utf8");
++  return Buffer.concat([
++    MAGIC,
++    Buffer.from([8, 2, ...Array.from({ length: 16 }, () => 0), ...varint(version.length)]),
++    Buffer.from(version, "latin1"),
++    Buffer.from(length ?? varint(body.length)),
++    body,
++  ]);
++}
++/** A module text as the go command writes it, between two marks of 16 bytes. */
++const module = (path: string) => `${"<".repeat(16)}path\t${path}\nmod\t${path}\t(devel)\t\n${">".repeat(16)}`;
++const INNER = record("go1.20.3", module("example.com/inner"));
++const inner = (offset: number) => ({ offset, goVersion: "go1.20.3", path: "example.com/inner" });
++
++const section = (b: Buffer, format: string, name: string, segment: string | null = null) => {
++  const x = layout(b, format)[0]!.sections.find((y) => y.name === name && y.segment === segment)!;
++  return { at: x.offset!, end: x.offset! + x.fileSize };
++};
++/** The file with these bytes written over its own. */
++function put(b: Buffer, at: number, bytes: Uint8Array): Buffer {
++  const out = Buffer.from(b);
++  out.set(bytes, at);
++  return out;
++}
++/** The C program with `data` after its end, on a page of its own that one more segment loads: its PT_NOTE becomes a
++ * PT_LOAD with these permissions (4 is read, 2 is write). */
++function loading(data: Uint8Array, flags = 4): { b: Buffer; at: number } {
++  const at = (C.length + 4095) & ~4095;
++  const b = Buffer.concat([C, Buffer.alloc(at - C.length), data]);
++  let p = 64;
++  while (b.readUInt32LE(p) !== 4) p += 56;
++  b.writeUInt32LE(1, p);
++  b.writeUInt32LE(flags, p + 4);
++  for (const [i, v] of [at, 0x7000_0000, 0x7000_0000, data.length, data.length, 4096].entries())
++    b.writeBigUInt64LE(BigInt(v), p + 8 + i * 8);
++  return { b, at };
++}
++/** A function table as Go 1.2 to 1.15 writes it: 8 bytes, the number of functions, an address and an offset for each, and
++ * the address where the last one ends. `change` is applied to its words. */
++function table(size: 4 | 8 = 8, le = true, change: (words: number[]) => void = () => {}): Buffer {
++  const words = [3, 0x1000, 64, 0x1040, 96, 0x1080, 128, 0x10c0, 0];
++  change(words);
++  const b = Buffer.alloc(8 + words.length * size);
++  b.set(le ? [0xfb, 0xff, 0xff, 0xff] : [0xff, 0xff, 0xff, 0xfb]);
++  b.set([1, size], 6);
++  words.forEach((v, i) => {
++    if (size === 4) b[le ? "writeUInt32LE" : "writeUInt32BE"](v, 8 + i * 4);
++    else b[le ? "writeBigUInt64LE" : "writeBigUInt64BE"](BigInt(v), 8 + i * 8);
++  });
++  return b;
++}
++/** A universal binary of these Mach-O files, each on a boundary of 16 KiB, and the offset of the second. */
++function universal(files: Buffer[]): { b: Buffer; second: number } {
++  const parts = files.map((f) => Buffer.concat([f, Buffer.alloc(-f.length & 0x3fff)]));
++  const head = Buffer.alloc(0x4000);
++  head.writeUInt32BE(0xcafebabe, 0);
++  head.writeUInt32BE(files.length, 4);
++  let end = head.length;
++  files.forEach((f, i) => {
++    [f.readUInt32LE(4), f.readUInt32LE(8), end, f.length, 14].forEach((x, k) => {
++      head.writeUInt32BE(x, 8 + i * 20 + k * 4);
++    });
++    end += parts[i]!.length;
++  });
++  return { b: Buffer.concat([head, ...parts]), second: head.length + parts[0]!.length };
++}
++
++/** The build information is what Go's debug/buildinfo says of this file. */
++function same(info: Any, file: string, what: string) {
++  const k = KEYS[file];
++  const mod = (m: Any) => (m ? { path: m.path, version: m.version, sum: m.sum ?? "" } : null);
++  const got = {
++    goVersion: info?.goVersion,
++    path: info?.path,
++    main: mod(info?.main),
++    deps: info?.deps.map((x: Any) => ({ ...mod(x), replace: mod(x.replace) })),
++    settings: info?.settings.map((x: Any) => [x.key, x.value]),
++  };
++  const deps = k.deps.map((x: Any) => ({ ...mod(x), replace: mod(x.replace) }));
++  assert.deepStrictEqual(
++    got,
++    { goVersion: k.goVersion, path: k.path, main: mod(k.main), deps, settings: k.settings },
++    what,
++  );
++}
++
++test("[+rea.tool/inspect_go_binary] [+leanrea/LEAN-C21] [+leanrea/LEAN-C28] a Go program whose read-only data holds another Go program's record, before its own, has its own build information, also without section names; the other is listed as carried", async () => {
++  for (const [f, format, name, segment] of [
++    [LINUX, "elf", ".rodata", null],
++    [WINDOWS, "pe", ".rdata", null],
++    [MACOS, "macho", "__rodata", "__TEXT"],
++  ] as const) {
++    const whole = await ask(extra(f!));
++    assert.deepEqual([whole.data.carried, whole.coverage], [[], "complete"], f);
++    const at = section(extra(f!), format, name, segment).at + 3;
++    const b = put(extra(f!), at, INNER);
++    assert.ok(at < b.lastIndexOf(MAGIC), "it lies before the program's own");
++    const r = await ask(b);
++    same(r.data.buildInfo, f!, f!);
++    assert.deepEqual([r.data.go, r.data.carried, r.coverage, r.limitations], [true, [inner(at)], "complete", []], f);
++    assert.deepEqual({ ...r.data, carried: [] }, whole.data, `${f}: nothing else changed`);
++    // the line about it follows the program's own and comes before the functions
++    const line = `  carries go1.20.3 example.com/inner at file offset ${at}`;
++    assert.deepEqual(r.lines, [...whole.lines.slice(0, -1), line, whole.lines.at(-1)], f);
++    assert.match(r.lines.at(-1)!, /^ {2}0x[0-9a-f]+ {2}\S/);
++    // without the names of the sections: no section table in ELF, other names in Mach-O; a PE file has no such name
++    if (format === "elf") for (const o of [40, 44, 60]) b.fill(0, o, o + 4);
++    if (format === "macho")
++      for (let o = b.indexOf("__go"); o >= 0 && o < 4096; o = b.indexOf("__go", o + 1)) b.write("__xx", o, "latin1");
++    const bare = await ask(b);
++    same(bare.data.buildInfo, f!, `${f}, without names`);
++    assert.deepEqual([bare.data.go, bare.data.carried, bare.data.items], [true, [inner(at)], whole.data.items], f);
++    assert.deepEqual(bare.limitations, format === "elf" ? ["no section headers"] : [], f);
++  }
++});
++
++test("[+rea.tool/inspect_go_binary] [+leanrea/LEAN-C28] other records in the program's own writable data are carried, and those of Go 1.13 to 1.17, which hold pointers, are not listed", async () => {
++  // in a Windows program both lie in .data, as a program that embeds another as a slice of bytes has them
++  const { at, end } = section(extra(WINDOWS!), "pe", ".data");
++  const pointers = Buffer.concat([MAGIC, Buffer.from([8, 0]), Buffer.alloc(16)]);
++  const b = put(put(extra(WINDOWS!), end - INNER.length, INNER), at + 0x4000, pointers);
++  const r = await ask(b);
++  same(r.data.buildInfo, WINDOWS!, "the first in .data is its own");
++  assert.deepEqual([r.data.carried, r.coverage], [[inner(end - INNER.length)], "complete"]);
++  // of records in two writable segments the first in the file is its own, in whatever order the segments are listed
++  const { b: two } = loading(record("go1.27.5", module("second")), 6);
++  const both = put(two, section(two, "elf", ".dynamic").at, INNER);
++  const s = layout(both, "elf")[0]!;
++  for (const segments of [s.segments, [...s.segments].reverse()]) {
++    const x = goRecords(both, { ...s, sections: [], segments });
++    assert.deepEqual([x.own?.path, x.carried.map((y) => y.path)], ["example.com/inner", ["second"]]);
++    assert.equal(goBuildInfo(both, { ...s, sections: [], segments })?.path, "example.com/inner");
++  }
++});
++
++test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] [-leanrea/LEAN-C28] a C program that carries a Go program is not a Go binary: what it carries is listed, and the result is complete", async () => {
++  // a record in read-only data; an installer, which has the program after its own end
++  const rodata = section(C, "elf", ".rodata").at;
++  const own = (f: string, start: number) => {
++    const { goVersion, path } = KEYS[f];
++    return { offset: start + extra(f).indexOf(MAGIC), goVersion, path };
++  };
++  for (const [what, b, carried] of [
++    ["read-only data", put(C, rodata, INNER), inner(rodata)],
++    ["a Linux program", Buffer.concat([C, extra(LINUX!)]), own(LINUX!, C.length)],
++    ["a Windows program", Buffer.concat([EXE, extra(WINDOWS!)]), own(WINDOWS!, EXE.length)],
++  ] as const) {
++    const r = await ask(b);
++    assert.deepEqual([r.data.go, r.data.buildInfo, r.data.pclntab, r.data.items], [false, null, null, []], what);
++    assert.deepEqual([r.data.carried, r.coverage, r.limitations], [[carried], "complete", []], what);
++    const line = `  carries ${carried.goVersion} ${carried.path} at file offset ${carried.offset}`;
++    assert.deepEqual(r.lines, ["f: not a Go binary, but it carries 1:", line], what);
++  }
++  // nor do the operations that name the function table of a Go program for Windows say anything of one
++  for (const op of ["inventory.overview", "inventory.procedures"]) {
++    const [alone, with_] = [await ask(EXE, op), await ask(Buffer.concat([EXE, extra(WINDOWS!)]), op)];
++    assert.deepEqual([with_.coverage, with_.limitations], [alone.coverage, alone.limitations], op);
++  }
++  // in memory at another place than it was built for: its functions are listed, but whose they are is not known
++  const { b, at } = loading(extra(LINUX!));
++  const tableAt = at + section(extra(LINUX!), "elf", ".gopclntab").at;
++  const r = await ask(b);
++  assert.deepEqual([r.data.go, r.data.buildInfo, r.data.carried], [null, null, [own(LINUX!, at)]]);
++  assert.deepEqual([r.coverage, r.limitations], ["partial", [later(tableAt), NO_START]]);
++  const total = (await ask(extra(LINUX!))).data.page.total;
++  assert.deepEqual([r.data.pclntab, r.data.page.total, r.data.items[0].entry], ["1.20+", total, null]);
++  assert.equal(r.lines[0], `f: not known to be a Go binary; ${total} functions`);
++});
++
++test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C28] a function table of Go 1.2 to 1.15 in the loaded part of a program that nothing else marks as one of Go: whether it is one is not known, and the result is partial", async () => {
++  for (const size of [4, 8] as const)
++    for (const le of [true, false]) {
++      const { b, at } = loading(Buffer.concat([Buffer.alloc(32), table(size, le)]));
++      const r = await ask(b);
++      const what = `${size} bytes, ${le ? "little" : "big"}-endian`;
++      assert.deepEqual([r.data.go, r.data.pclntab, r.data.items, r.data.carried], [null, null, [], []], what);
++      assert.deepEqual([r.coverage, r.limitations], ["partial", [older(at + 32)]], what);
++      assert.deepEqual(r.lines, ["f: not known to be a Go binary"], what);
++    }
++  // one function, whose second address is where it ends; and the first of two tables is the one that is named
++  const one = loading(
++    Buffer.concat([table(8, true, (w) => w.splice(0, 9, 1, 0x1000, 64, 0x1040, 0)), table(4, false)]),
++  );
++  assert.deepEqual((await ask(one.b)).limitations, [older(one.at)]);
++  const big = loading(Buffer.concat([table(4, false), table()]));
++  assert.deepEqual((await ask(big.b)).limitations, [older(big.at)]);
++  // not such a table: each of these is one change away from it
++  for (const [what, x] of [
++    ["no function", table(8, true, (w) => (w[0] = 0))],
++    ["more functions than any program has", table(8, true, (w) => (w[0] = 4_000_001))],
++    ["it runs out of the file", table(8, true, (w) => (w[0] = 4))],
++    ["its addresses do not ascend", table(8, true, (w) => (w[3] = 0x1000))],
++    ["its third byte is not zero", put(table(), 5, [1] as unknown as Uint8Array)],
++    ["an instruction of 3 bytes", put(table(), 6, [3] as unknown as Uint8Array)],
++    ["a pointer of 2 bytes", put(table(), 7, [2] as unknown as Uint8Array)],
++    ["cut after its magic", table().subarray(0, 6)],
++  ] as [string, Buffer][]) {
++    const r = await ask(loading(x).b);
++    assert.deepEqual([r.data.go, r.coverage, r.limitations], [false, "complete", []], what);
++  }
++  // after the end of what is loaded it is not the program's
++  const after = await ask(Buffer.concat([C, table()]));
++  assert.deepEqual([after.data.go, after.coverage], [false, "complete"]);
++  // in a program with build information of its own it changes nothing
++  const at = section(extra(LINUX!), "elf", ".rodata").at + 8;
++  const go = await ask(put(extra(LINUX!), at, table()));
++  assert.deepEqual([go.data.go, go.coverage, go.limitations], [true, "complete", []]);
++  // a program for Windows from before Go 1.13: the operations that list functions name the table too
++  const old = put(EXE, section(EXE, "pe", ".text").at, table());
++  const r = await ask(old);
++  assert.deepEqual([r.data.go, r.coverage, r.limitations], [null, "partial", [older(section(EXE, "pe", ".text").at)]]);
++  for (const op of ["inventory.overview", "inventory.procedures"]) {
++    const x = await ask(old, op);
++    const note = "the Go function table also has function starts and was not read";
++    assert.deepEqual([x.coverage, x.limitations], ["partial", [note, ...(await ask(EXE, op)).limitations]], op);
++  }
++});
++
++test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C28] a program with a section named after Go's build information is a Go program, and one without the bytes of that section says they were not read", async () => {
++  const name = ".go.buildinfo";
++  const NONE = "no pclntab of Go 1.16 or later could be read: functions are not listed";
++  const gone = `the section ${name} has no bytes in this file: the build information was not read`;
++  const past = "1 sections or segments run past the end of the file and could not be searched";
++  const code = { name: ".text", data: Buffer.alloc(16), addr: 0x1000n };
++  const own = { name, data: INNER, addr: 0x2000n };
++  for (const [what, sections, says] of [
++    ["not in the file, as in one of debug information", [{ name, type: 8, size: 64, addr: 0x2000n }], [gone, NONE]],
++    ["empty", [{ name, addr: 0x2000n }], [gone, NONE]],
++    ["past the end", [{ name, data: Buffer.alloc(8), addr: 0x2000n, offset: 0x7000_0000 }], [past, gone, NONE]],
++    [
++      "without a record",
++      [{ name, data: Buffer.alloc(64), addr: 0x2000n }],
++      ["no build information (Go before 1.13, or removed)", NONE],
++    ],
++    ["two, the second with the record", [{ name, type: 8, size: 64, addr: 0x3000n }, own], [NONE]],
++    [
++      "the record starts in its last byte",
++      [{ ...own, data: Buffer.concat([Buffer.alloc(7), INNER]), size: 8 }],
++      [NONE],
++    ],
++  ] as const) {
++    const b = elf(EXEC, [code, ...sections]);
++    const r = await ask(b);
++    assert.deepEqual([r.data.go, r.coverage, r.limitations], [true, "partial", says], what);
++    const path = says[0] === NONE ? "example.com/inner" : undefined;
++    assert.equal(r.data.buildInfo?.path, path, what);
++    assert.equal(goBuildInfo(b, layout(b, "elf")[0]!)?.path, path, what);
++    assert.deepEqual(r.data.carried, [], what);
++  }
++  // the record of the section counts, not one in the data around it, which is another program's
++  const data = { name: ".data", flags: 3, data: INNER, addr: 0x1800n };
++  const both = await ask(elf(EXEC, [code, data, { name, data: record("go1.27.5", module("own")), addr: 0x2000n }]));
++  assert.deepEqual(
++    [both.data.buildInfo.path, both.data.carried.map((x: Any) => x.path)],
++    ["own", ["example.com/inner"]],
++  );
++  const none = await ask(elf(EXEC, [code, data, { name, data: Buffer.alloc(64), addr: 0x2000n }]));
++  assert.deepEqual([none.data.go, none.data.buildInfo, none.data.carried.length], [true, null, 1]);
++});
++
++test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] of a universal binary only the first slice is read: the other slice's build information is neither its own nor carried", async () => {
++  const arm = extra(MACOS!);
++  const intel = Buffer.from(arm);
++  intel.writeUInt32LE(0x01000007, 4);
++  intel.write("go1.11.1", intel.indexOf(MAGIC) + 33, "latin1");
++  const { b } = universal([arm, intel]);
++  const r = await ask(b);
++  same(r.data.buildInfo, MACOS!, "two slices");
++  assert.deepEqual([r.data.go, r.data.carried, r.coverage, r.limitations], [true, [], "partial", [FIRST_SLICE]]);
++  // what the first slice carries has its offset in the file
++  const at = section(arm, "macho", "__rodata", "__TEXT").at;
++  const inside = await ask(universal([put(arm, at, INNER), intel]).b);
++  same(inside.data.buildInfo, MACOS!, "a slice that carries");
++  assert.deepEqual(inside.data.carried, [inner(0x4000 + at)]);
++  // a first slice of C, or one that is no Mach-O file, beside a Go program
++  const c = readFileSync(join(REAX, "fixtures", "bin", "hello-aarch64-macos-s"));
++  const mixed = await ask(universal([c, intel]).b);
++  assert.deepEqual([mixed.data.go, mixed.data.carried, mixed.limitations], [false, [], [FIRST_SLICE]]);
++  const library = Buffer.concat([Buffer.from("!<arch>\n"), Buffer.alloc(120)]);
++  const other = await ask(universal([library, intel]).b);
++  assert.deepEqual([other.data.go, other.data.carried, other.data.pclntab], [false, [], null]);
++});
++
++test("[-rea.tool/inspect_go_binary] [-leanrea/LEAN-C21] at most 20 carried records are listed, names are cut to 4096 bytes, and what is cut or left out is said", async () => {
++  const say = async (...parts: Buffer[]) => (await ask(Buffer.concat([C, ...parts]))) as Any;
++  const many = await say(Buffer.alloc(INNER.length * 21, INNER));
++  assert.deepEqual(
++    many.data.carried,
++    Array.from({ length: 20 }, (_, i) => inner(C.length + i * INNER.length)),
++  );
++  const more = "more than 20 build information records of other Go programs are in the file; the first 20 are listed";
++  assert.deepEqual([many.data.go, many.coverage, many.limitations], [false, "partial", [more]]);
++  assert.deepEqual([many.lines[0], many.lines.length], ["f: not a Go binary, but it carries more than 20:", 21]);
++  const twenty = await say(Buffer.alloc(INNER.length * 20, INNER));
++  assert.deepEqual(
++    [twenty.data.carried.length, twenty.coverage, twenty.lines[0]],
++    [20, "complete", "f: not a Go binary, but it carries 20:"],
++  );
++  const EXABYTES = [...Array.from({ length: 9 }, () => 0xff), 1];
++  const long = `${"p".repeat(4095)}é${"q".repeat(1 << 20)}`;
++  const cut = /^1 names are cut: a name is kept to 4096 bytes/;
++  for (const [what, b, path, coverage, says] of [
++    ["no module text", record("go1.27.5", ""), null, "complete", null],
++    ["no marks around it", record("go1.27.5", "path\tx/y\n"), "x/y", "complete", null],
++    ["no path in it", record("go1.27.5", "mod\tx/y\t(devel)\t\n"), null, "complete", null],
++    ["18 exabytes of text", record("go1.27.5", module("x/y"), EXABYTES), "x/y", "complete", null],
++    ["control characters", record("go1.27.5", module("a\x1b[2J\x07\r")), "a\x1b[2J\x07\r", "complete", null],
++    ["a path of a megabyte", record("go1.27.5", module(long)), "p".repeat(4095), "partial", cut],
++    [
++      "a path that the file cuts",
++      record("go1.27.5", "path\texample.c", varint(64)),
++      "example.c",
++      "partial",
++      /^the build information record at file offset \d+ is cut: its path is not whole$/,
++    ],
++    [
++      "a text that the file cuts before the path",
++      record("go1.27.5", "<<<<", varint(64)),
++      null,
++      "partial",
++      /^the build information record at file offset \d+ is cut: its path is not whole$/,
++    ],
++  ] as const) {
++    const r = await say(b);
++    assert.deepEqual(r.data.carried, [{ offset: C.length, goVersion: "go1.27.5", path }], what);
++    assert.equal(r.coverage, coverage, what);
++    assert.equal(r.limitations.length, says ? 1 : 0, `${what}: ${r.limitations}`);
++    if (says) assert.match(r.limitations[0], says, what);
++  }
++  // none of these names a Go version in a record that is whole
++  for (const [what, b] of [
++    ["no version", record("unknown", module("x"))],
++    ["a version longer than any", record(`go${"1".repeat(5000)}`, module("x"))],
++    ["the magic alone, at the end", MAGIC],
++    ["a cut header", INNER.subarray(0, 31)],
++    ["a cut version", INNER.subarray(0, 36)],
++    [
++      "a length without an end",
++      record(
++        "go1.27.5",
++        "",
++        Array.from({ length: 12 }, () => 0xff),
++      ),
++    ],
++  ] as const) {
++    const r = await say(b);
++    assert.deepEqual([r.data.go, r.data.carried, r.coverage], [false, [], "complete"], what);
++  }
++});
++
++test("[-rea.tool/inspect_go_binary] 16 MB of false records, of records or of false function tables take under 2 seconds of processor time, also where a hundred segments overlap", () => {
++  const MB = 1 << 20;
++  const quick = <T>(what: string, f: () => T): T => {
++    const start = process.cpuUsage();
++    const r = f();
++    const used = process.cpuUsage(start);
++    assert.ok(
++      (used.user + used.system) / 1000 < 2000,
++      `${what} took ${Math.round((used.user + used.system) / 1000)} ms`,
++    );
++    return r;
++  };
++  const fill = (x: Buffer) => Buffer.alloc(16 * MB, x);
++  for (const [what, x, listed] of [
++    ["false magics", Buffer.concat([MAGIC, Buffer.from([8, 1])]), 0],
++    ["records without a version", record("unknown", ""), 0],
++    ["records", record("go1.27.5", ""), 20],
++    ["records whose text runs to the end", record("go1.27.5", "path\tx", [0xff, 0xff, 0xff, 0x7f]), 20],
++  ] as const)
++    for (const flags of [4, 6]) {
++      const { b } = loading(fill(x), flags);
++      const s = layout(b, "elf")[0]!;
++      const r = quick(what, () => goRecords(b, s));
++      assert.deepEqual(
++        [r.carried.length, r.more, r.own !== null],
++        [listed, listed > 0, flags === 6 && x.length !== 16],
++      );
++    }
++  // each fails the last check: its addresses do not ascend
++  for (const le of [true, false]) {
++    const { b } = loading(fill(table(4, le, (w) => (w[3] = 0)).subarray(0, 24)));
++    assert.equal(
++      quick("false tables", () => oldTable(b, layout(b, "elf")[0]!)),
++      null,
++    );
++  }
++  // 100 writable segments that each hold all of the data
++  const { b, at } = loading(fill(Buffer.concat([MAGIC, Buffer.from([8, 1])])), 6);
++  const s = layout(b, "elf")[0]!;
++  const data = s.segments.find((x) => x.offset === at)!;
++  const overlap = { ...s, segments: Array.from({ length: 100 }, (_, i) => ({ ...data, index: i })) };
++  assert.equal(
++    quick("overlapping segments", () => goBuildInfo(b, overlap)),
++    null,
++  );
++  assert.equal(
++    quick("overlapping segments, tables", () => oldTable(b, overlap)),
++    null,
++  );
 +});
 diff --git a/apps/reax/test/layout-pe-names.test.ts b/apps/reax/test/layout-pe-names.test.ts
 new file mode 100644
@@ -55093,10 +55972,10 @@ index 0000000..a4dbaf0
 +});
 diff --git a/apps/reax/test/macho-facts.test.ts b/apps/reax/test/macho-facts.test.ts
 new file mode 100644
-index 0000000..26a9e57
+index 0000000..abbc881
 --- /dev/null
 +++ b/apps/reax/test/macho-facts.test.ts
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,472 @@
 +// Facts about Mach-O files: where a program starts that has a thread command, header flags, file
 +// types, commands and platforms by name, weak symbols, common symbols, and the debugger entries of a
 +// symbol table. The files are built field by field (scripts/macho-synth.ts) or compiled
@@ -55513,6 +56392,61 @@ index 0000000..26a9e57
 +  assert.match(list.limitations.join(), /\d+ debugger entries \(stabs\)/);
 +  const used = process.cpuUsage(start);
 +  assert.ok((used.user + used.system) / 1e6 < 20, `${(used.user + used.system) / 1e6} s of processor time`);
++});
++
++test("[-RX-1/coverage-overview] a Mach-O file that ends inside its string table is partial, for a name in it may be cut short: a thin file at its own end, a universal one at the slice's, whatever follows it; with the whole table, or no symbol to name, nothing is said", async () => {
++  const symbols = [
++    { name: "_main", type: 0xf, sect: 1, value: base(ARM64) + 0xf00n },
++    { name: "_printf", type: 1 },
++  ];
++  const whole = buildMacho({ cpu: ARM64, symbols });
++  const cut = (b: Buffer, n: number) => b.subarray(0, b.length - n);
++  /** A copy whose LC_SYMTAB has another string table: its offset and size. */
++  const strings = (offset: number, size: number) => {
++    const b = Buffer.from(whole);
++    b.writeUInt32LE(offset, b.indexOf(words(2, 24)) + 16);
++    b.writeUInt32LE(size, b.indexOf(words(2, 24)) + 20);
++    return b;
++  };
++  const at = whole.length - "\0_main\0_printf\0".length;
++  const past = (what: string) => `the string table runs past the end of the ${what}: a name in it may be cut short`;
++  const outside = (n: number) => `${n} names of the symbol table lie outside its string table or the file`;
++  const answer = (r: Any) => [
++    r.data.items.map((x: Any) => x.name),
++    r.coverage,
++    r.limitations.filter((x: string) => x.includes("string table")),
++  ];
++  for (const [what, b, names, said] of [
++    ["whole", whole, ["_main", "_printf"], []],
++    ["more bytes after it", Buffer.concat([whole, Buffer.alloc(9, "x")]), ["_main", "_printf"], []],
++    ["without the last NUL", cut(whole, 1), ["_main", "_printf"], [past("file")]],
++    ["without 3 bytes", cut(whole, 3), ["_main", "_prin"], [past("file")]],
++    ["without the last name", cut(whole, 8), ["_main", ""], [outside(1), past("file")]],
++    ["a table of size 0", strings(at, 0), ["", ""], [outside(2)]],
++    ["a table of size 0 past the end", strings(whole.length + 9, 0), ["", ""], [outside(2)]],
++    ["only debugger entries", cut(buildMacho(SYNTH_MACHO["only-stabs"]!), 1), [], []],
++    ["no symbol table", buildMacho({ cpu: ARM64 }), [], []],
++  ] as const) {
++    const r = await ask("inventory.symbols", { path: put(b) });
++    assert.deepEqual(answer(r), [names, said.length ? "partial" : "complete", said], what);
++  }
++
++  // the second slice starts where the first ends, 3 bytes before its string table does
++  const first = cut(buildMacho({ cpu: X86_64, symbols }), 3);
++  const header = Buffer.alloc(48);
++  const parts = [X86_64, 3, 48, first.length, 0, ARM64, 0, 48 + first.length, whole.length, 0];
++  [0xcafebabe, 2, ...parts].forEach((v, i) => {
++    header.writeUInt32BE(v, i * 4);
++  });
++  const path = put(Buffer.concat([header, first, whole]));
++  const slice = async (arch: string) => answer(await ask("inventory.symbols", { path, arch }));
++  assert.deepEqual(await slice("x86_64"), [["_main", "_prin"], "partial", [past("slice")]]);
++  assert.deepEqual(await slice("arm64"), [["_main", "_printf"], "complete", []]);
++  const all = await ask("inventory.overview", { path });
++  assert.deepEqual(
++    all.limitations.filter((x: string) => x.includes("string table")),
++    [`x86_64: ${past("slice")}`],
++  );
 +});
 diff --git a/apps/reax/test/mcp.test.ts b/apps/reax/test/mcp.test.ts
 index a01ec40..fc54bab 100644
@@ -57569,7 +58503,7 @@ index 518039c..86c702e 100644
    const h = homeDir();
    try {
 diff --git a/apps/reax/test/rust.test.ts b/apps/reax/test/rust.test.ts
-index a96cc3f..3065a74 100644
+index a96cc3f..d88cf95 100644
 --- a/apps/reax/test/rust.test.ts
 +++ b/apps/reax/test/rust.test.ts
 @@ -12,6 +12,8 @@ import { EXTRA, extraManifest } from "../scripts/extra-fixtures.ts";
@@ -57581,7 +58515,17 @@ index a96cc3f..3065a74 100644
  
  const REAX = join(import.meta.dirname, "..");
  const BIN = join(REAX, "fixtures", "bin");
-@@ -171,6 +173,122 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a
+@@ -161,7 +163,8 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a
+     assert.ok(d.slices[0].scope.sections.length > 0, `${f} names the sections it read`);
+     assert.equal(d.slices[0].scope.complete, true, f);
+     assert.equal(r.coverage, "complete", f);
+-    assert.doesNotMatch(r.text, /: Rust;/);
++    // not "not Rust": a Rust program built without panic messages can hold no mark at all
++    assert.match(r.text.split("\n")[0]!, /: no mark of Rust; absent: .*can leave none\)$/, f);
+   }
+   // a file that is not a native binary has no sections, so nothing to find
+   await temp(async (dir) => {
+@@ -171,6 +174,122 @@ test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] [-leanrea/LEAN-T13] a
    });
  });
  
@@ -57704,6 +58648,100 @@ index a96cc3f..3065a74 100644
  test("[-leanrea/LEAN-T13] a marker scan cut by its cap is unknown, not absent", () => {
    const b = readFileSync(join(BIN, "hello-x86_64-linux-gnu.2.28-s"));
    const r = rustInventory(b, "elf", { ...RUST_CAPS, markers: 16 });
+@@ -280,3 +399,93 @@ test("[+leanrea/LEAN-C29] a wasm custom section .dep-v0 is read by the same path
+   assert.deepStrictEqual(r.limitations, []);
+   assert.deepStrictEqual(r.packages.map(norm), PKGS.map(norm));
+ });
++
++const lebOf = (n: number): number[] => (n < 0x80 ? [n] : [(n & 0x7f) | 0x80, ...lebOf(Math.floor(n / 128))]);
++const named = (x: string) => [x.length, ...Buffer.from(x, "latin1")];
++const part = (id: number, ...body: number[]) => [id, ...lebOf(body.length), ...body];
++/** A file with the magic of WebAssembly, these four bytes as its version, and these sections. */
++const versioned = (version: number[], ...sections: number[][]) =>
++  Buffer.from([0, 0x61, 0x73, 0x6d, ...version, ...sections.flat()]);
++const wasmModule = (...sections: number[][]) => versioned([1, 0, 0, 0], ...sections);
++const TYPE = part(1, 1, 0x60, 0, 0);
++/** What rustc writes about itself into every module. */
++const PRODUCERS = part(0, ...named("producers"), 1, ...named("processed-by"), 1, ...named("rustc"), ...named("1.90.0"));
++const COMPONENT = "this is a WebAssembly component, not a core module: its sections were not read";
++const SHORT = "the file ends inside its 8-byte header";
++
++test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] a WebAssembly component, a file of another version and one that ends in its header are not said to be no Rust: their sections were not read, which the result says; a header alone is an empty module", async () => {
++  const inside = [...wasmModule(TYPE, PRODUCERS)];
++  await temp(async (dir) => {
++    const ask = async (b: Buffer) => {
++      writeFileSync(join(dir, "x"), b);
++      const r = await all("x", dir);
++      const d = r.data as Any;
++      return { r, d, scope: r.text!.split("\n").at(-1) };
++    };
++    for (const [b, why] of [
++      // as cargo build --target wasm32-wasip2 lays it out: section 1 of a component is a whole core module
++      [versioned([0x0d, 0, 1, 0], part(1, ...inside)), COMPONENT],
++      [versioned([0x0e, 0, 1, 0], part(1, ...inside)), COMPONENT],
++      [versioned([2, 0, 0, 0], TYPE), "WebAssembly version 2, not 1: its sections were not read"],
++      [versioned([0x0d, 0, 0, 0], TYPE), "WebAssembly version 13, not 1: its sections were not read"],
++      [versioned([1, 0, 2, 0], TYPE), "WebAssembly version 131073, not 1: its sections were not read"],
++      [versioned([0xff, 0xff, 0xff, 0xff]), "WebAssembly version 4294967295, not 1: its sections were not read"],
++      ...[[], [1], [1, 0], [1, 0, 0], [0x0d, 0, 1]].map((v) => [versioned(v), SHORT] as const),
++    ] as const) {
++      const { r, d, scope } = await ask(b);
++      assert.deepEqual([d.rust, r.coverage, r.limitations], [null, "partial", [why]], b.toString("hex"));
++      assert.equal(d.status, "unknown: the scope could not be read whole");
++      assert.deepEqual(d.slices[0].scope, { sections: [], bytes: 0, complete: false });
++      assert.equal(scope, "  scope: wasm32 sections not read (0 bytes)");
++    }
++    const empty = await ask(wasmModule());
++    assert.deepEqual([empty.d.rust, empty.r.coverage, empty.r.limitations], [false, "complete", []]);
++    assert.equal(empty.scope, "  scope: wasm32 no read-only data (0 bytes)");
++    // the module of the component, on its own
++    assert.equal((await ask(Buffer.from(inside))).d.rust, true);
++  });
++});
++
++test("[-rea.tool/inspect_rust_binary] [-leanrea/LEAN-C29] a module that lists functions without their code, or data segments without their data, was cut or damaged: it is not said to be no Rust, and with a mark it is Rust, but partial", () => {
++  const functions = (n: number, listed = n) => part(3, ...lebOf(listed), ...new Array(n).fill(0));
++  const code = (n: number) => part(10, n, ...new Array(n).fill([2, 0, 0x0b]).flat());
++  const data = (n: number) => part(11, n, ...new Array(n).fill([1, 0]).flat());
++  const announced = (n: number) => part(12, ...lebOf(n));
++  const cut = (lists: string, section: string) => [
++    `${lists}, but there is no ${section} section: the file is cut or damaged`,
++  ];
++  const three = "the function section lists 3 functions";
++  const two = "the data count section announces 2 data segments";
++  const unreadable = (what: string) => [`section 1 (${what}) has no readable number of entries`];
++  for (const [what, sections, notes] of [
++    ["no code", [functions(3)], cut(three, "code")],
++    ["no data", [functions(1), announced(2), code(1)], cut(two, "data")],
++    ["neither", [functions(3), announced(2)], [...cut(three, "code"), ...cut(two, "data")]],
++    ["less code", [functions(3), code(2)], [`${three}, the code section 2`]],
++    ["more code", [functions(3), code(4)], [`${three}, the code section 4`]],
++    ["less data", [announced(2), data(1)], [`${two}, the data section 1`]],
++    ["no functions, but code", [functions(0), code(1)], ["the function section lists 0 functions, the code section 1"]],
++    ["2^32-1 functions", [functions(1, 0xffffffff)], cut("the function section lists 4294967295 functions", "code")],
++    ["two function sections", [functions(1), functions(2)], cut(three, "code")],
++    // what cannot be counted is said once, and is not compared
++    ["a count of 6 bytes", [part(3, 0x81, 0x80, 0x80, 0x80, 0x80, 0)], unreadable("FUNCTION")],
++    ["a count past its section", [part(3, 0x81), code(1)], unreadable("FUNCTION")],
++    ["an empty section", [part(3), code(1)], unreadable("FUNCTION")],
++    ["a code section without a count", [part(10), functions(3)], unreadable("CODE")],
++    // and a section that ends past the file explains by itself what is missing
++    ["code past the end", [functions(3), code(3).slice(0, -1)], ["section 2 runs past the end of the file"]],
++    ["a size past the end", [functions(3), [10, 0x80]], ["a section size runs past the end of the file"]],
++    ["exports past the end", [functions(3), [7, 9, 0]], ["section 2 runs past the end of the file"]],
++    ["both whole", [functions(3), announced(2), code(3), data(2)], []],
++    ["no functions", [functions(0)], []],
++    ["no data segments", [announced(0)], []],
++    ["data that nothing announces", [data(2)], []],
++    ["only an import", [part(2, 1, ...named("env"), ...named("f"), 0, 0)], []],
++  ] as [string, number[][], string[]][]) {
++    const plain = rustInventory(wasmModule(TYPE, ...sections), "wasm");
++    assert.deepEqual([plain.rust, plain.limitations], [notes.length ? null : false, notes], what);
++    const shifted = notes.map((x) => x.replace(/^section (\d)/, (_, n) => `section ${Number(n) + 1}`));
++    const rust = rustInventory(wasmModule(TYPE, PRODUCERS, ...sections), "wasm");
++    assert.deepEqual([rust.rust, rust.limitations], [true, shifted], `${what}, with a mark`);
++  }
++});
 diff --git a/apps/reax/test/slices.test.ts b/apps/reax/test/slices.test.ts
 new file mode 100644
 index 0000000..54f811e
@@ -58267,7 +59305,7 @@ index 0000000..54f811e
 +  });
 +});
 diff --git a/apps/reax/test/symbols.test.ts b/apps/reax/test/symbols.test.ts
-index 41dee63..d489146 100644
+index 41dee63..41c6ff0 100644
 --- a/apps/reax/test/symbols.test.ts
 +++ b/apps/reax/test/symbols.test.ts
 @@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
@@ -58280,7 +59318,7 @@ index 41dee63..d489146 100644
  import type { Procedure, Sym } from "../src/readers/symbols.ts";
  
  const REAX = join(import.meta.dirname, "..");
-@@ -123,6 +125,84 @@ test("[+rea.tool/list_names] every fixture's symbols equal LLVM's: ELF .symtab a
+@@ -123,6 +125,168 @@ test("[+rea.tool/list_names] every fixture's symbols equal LLVM's: ELF .symtab a
    assert.ok(compared >= 210, `${compared} symbols compared`);
  });
  
@@ -58362,10 +59400,94 @@ index 41dee63..d489146 100644
 +  }
 +});
 +
++test("[+rea.tool/list_names] a table, memory, global or tag that a WebAssembly module imports and exports again is undefined and from the import's module; the indices after the imports are what the module defines", async () => {
++  const part = (id: number, ...body: number[]) => [id, body.length, ...body];
++  const name = (s: string) => [s.length, ...Buffer.from(s, "latin1")];
++  const KINDS = ["function", "table", "memory", "global", "tag"];
++  const TYPES = [[], [0x70, 0, 1], [0, 1], [0x7f, 0], [0, 0]];
++  /** An import of the kind; the module's name says how many of the kind came before it. */
++  const from = (kind: number, i: number) => [
++    ...name(`${KINDS[kind]}s${i}`),
++    ...name(`${KINDS[kind]}${i}`),
++    kind,
++    ...TYPES[kind]!,
++  ];
++  // two tables, a memory, a global and a tag are imported, with a function between them, and one of each is defined
++  const imports = [from(1, 0), from(3, 0), [...name("env"), ...name("f"), 0, 0], from(2, 0), from(1, 1), from(4, 0)];
++  /** The exports: name, kind and index. The last three are of nothing the module has, and of no known kind. */
++  const exports: [string, number, number][] = [
++    ["t0", 1, 0],
++    ["t1", 1, 1],
++    ["t2", 1, 2],
++    ["memory0", 2, 0],
++    ["m1", 2, 1],
++    ["g0", 3, 0],
++    ["g1", 3, 1],
++    ["e0", 4, 0],
++    ["e1", 4, 1],
++    ["none", 3, 2],
++    ["far", 2, 127],
++    ["odd", 9, 0],
++  ];
++  const wasm = Buffer.from([
++    ...[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
++    ...part(1, 1, 0x60, 0, 0),
++    ...part(2, imports.length, ...imports.flat()),
++    ...part(4, 1, 0x70, 0, 1),
++    ...part(5, 1, 0, 1),
++    ...part(13, 1, 0, 0),
++    ...part(6, 1, 0x7f, 0, 0x41, 7, 0x0b),
++    ...part(7, exports.length, ...exports.flatMap(([n, kind, index]) => [...name(n), kind, index])),
++  ]);
++  const ws = mkdtempSync(join(tmpdir(), "reax-passed-"));
++  try {
++    writeFileSync(join(ws, "m.wasm"), wasm);
++    const run = async (op: string, args: Any = {}) =>
++      (await runOperation(op, { path: "m.wasm", ...args }, { workspace: ws })) as Any;
++    const { data, text, coverage } = await run("inventory.symbols");
++    assert.equal(coverage, "complete");
++    const rows = data.items.filter((x: Sym) => x.source === "export");
++    assert.deepEqual(
++      rows.map((x: Sym) => [x.name, x.defined, x.library, x.section]),
++      [
++        ["t0", false, "tables0", null],
++        ["t1", false, "tables1", null],
++        ["t2", true, null, "TABLE"],
++        ["memory0", false, "memorys0", null],
++        ["m1", true, null, "MEMORY"],
++        ["g0", false, "globals0", null],
++        ["g1", true, null, "GLOBAL"],
++        ["e0", false, "tags0", null],
++        ["e1", true, null, null],
++        ["none", true, null, "GLOBAL"],
++        ["far", true, null, "MEMORY"],
++        ["odd", true, null, null],
++      ],
++    );
++    assert.ok(rows.every((x: Sym) => x.addr === null));
++    const lines = text.split("\n");
++    assert.ok(lines.includes("  undefined  other global  t1  [tables1]"), text);
++    assert.ok(lines.includes("  no address  other global  t2  (TABLE)"), text);
++    // the import keeps its own row, also where the export has the same name
++    const both = (await run("read.symbol", { name: "memory0" })).data.symbols;
++    assert.deepEqual(
++      both.map((x: Sym) => [x.source, x.defined, x.library]),
++      [
++        ["import", false, "memorys0"],
++        ["export", false, "memorys0"],
++      ],
++    );
++    const { symbols } = (await run("inventory.overview")).data.slices[0];
++    assert.deepEqual(symbols, { defined: 7, undefined: imports.length + 5 });
++  } finally {
++    rmSync(ws, { recursive: true, force: true });
++  }
++});
++
  test("[-rea.tool/list_names] filters narrow the list exactly; a non-binary, a bad filter and an unknown slice are refused", async () => {
    const f = "shapes-x86_64-linux-gnu.2.28-g";
    const everything = await all<Sym>("inventory.symbols", { path: f });
-@@ -297,6 +377,54 @@ test("[-rea.tool/address_name] [-rea.tool/resolve_containing_procedure] an addre
+@@ -297,6 +461,54 @@ test("[-rea.tool/address_name] [-rea.tool/resolve_containing_procedure] an addre
    }
  });
  
@@ -58422,10 +59544,10 @@ index 41dee63..d489146 100644
      const fmt = LAYOUT[file].format as string;
 diff --git a/apps/reax/test/unread-tables.test.ts b/apps/reax/test/unread-tables.test.ts
 new file mode 100644
-index 0000000..8796351
+index 0000000..edaf7e3
 --- /dev/null
 +++ b/apps/reax/test/unread-tables.test.ts
-@@ -0,0 +1,563 @@
+@@ -0,0 +1,566 @@
 +// Tables that a file has and reax's symbol reader does not read: a Mach-O file's unwind tables, an ELF
 +// file's compressed symbol table and ARM's unwind table, Go's function table, a WebAssembly object file's
 +// symbols. Each is named and makes the result partial, except where it has nothing to add. Also a PE's
@@ -58822,17 +59944,20 @@ index 0000000..8796351
 +test("[+RX-1/coverage-overview] nothing is said of Go's function table for a PE file that is no Go program, also when it holds what Go's build information starts with", async () => {
 +  const PDATA = "this file has no .pdata, so only functions with an export are listed, without sizes";
 +  const magic = Buffer.concat([Buffer.from("\xff Go buildinf:", "latin1"), Buffer.from([8, 2]), Buffer.alloc(16)]);
-+  const held = (version: string) =>
-+    Buffer.concat([
-+      Buffer.from(makePe64()),
-+      magic,
-+      Buffer.from([version.length]),
-+      Buffer.from(version),
-+      Buffer.alloc(64),
-+    ]);
++  const named = (version: string) => Buffer.concat([magic, Buffer.from([version.length]), Buffer.from(version)]);
++  // in writable data, where a Go program has its own: .idata, the last section, is zeros from here on
++  const held = (version: string, record = named(version), at = 0x500) => {
++    const b = Buffer.from(makePe64());
++    assert.ok(b.subarray(at).every((x) => x === 0) && b.length === 0x600);
++    b.set(record, at);
++    return b;
++  };
 +  await withDir(async (run) => {
 +    await agree(run, Buffer.from(makePe64()), "complete", [PDATA], "no build information");
-+    await agree(run, Buffer.concat([Buffer.from(makePe64()), magic]), "complete", [PDATA], "its first bytes only");
++    await agree(run, held("", magic, 0x600 - magic.length), "complete", [PDATA], "its first bytes only");
++    // after the end of the program it is another one's
++    const after = Buffer.concat([Buffer.from(makePe64()), named("go1.27.5"), Buffer.alloc(64)]);
++    await agree(run, after, "complete", [PDATA], "a Go program that it carries");
 +    await agree(run, held("unknown"), "complete", [PDATA], "no Go version");
 +    // inventory.go reads the table of Go 1.16 and later
 +    const old = "the Go function table also has function starts and was not read";
