@@ -1,7 +1,7 @@
 {
   "name": "reax",
-  "version": "0.0.2",
-  "description": "Clean-room reverse-engineering toolkit for agents (replaces rea and leanrea). In development: phase 0.",
+  "version": "0.1.0",
+  "description": "Clean-room reverse-engineering toolkit for AI agents: reads native binaries through a command, a daemon and an MCP server",
   "license": "UNLICENSED",
   "type": "module",
   "private": true,
