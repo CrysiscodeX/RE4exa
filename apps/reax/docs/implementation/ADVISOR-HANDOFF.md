@@ -4,14 +4,14 @@ Read this first when a new conversation takes over advising on RE4exa. It says h
 and where everything is. It holds no counts: take every number from the files named below.
 
 ## How the work is run
-- **The builder**, since 2026-12-24, is a Claude Code cloud session (Linux) on this branch. It acts
-  as the Orchestrator and runs three subagents defined in `.claude/agents/`: task-master,
-  coding-agent and reviewer-debugger. It builds the current milestone itself (D-57).
+- **The builder** acts as the Orchestrator and runs three subagents defined in `.claude/agents/`:
+  task-master, coding-agent and reviewer-debugger. A Claude Code cloud session (Linux) on this branch
+  built 0.1.0 on 2026-12-24 and 25 (D-57).
 - **Before that** the builder was a Claude Code CLI session on the user's MacBook, in `~/RE4exa`, and
   the cloud session only advised: it checked the CLI's pasted reports against the repository and
   gave the user the next command. The Mac still has uncommitted work and git stashes that are not
-  visible from here: see `EXECUTION-STATE.md`, **Active**.
-- **One builder at a time.** If the Mac CLI works on the branch again, it starts with the update step
+  visible from here: see `EXECUTION-STATE.md`, **Next**.
+- **One builder at a time.** Since 0.1.0 the Mac's CLI may be used again. It starts with the update step
   of `FIRST-RUN-MAC.md`, which stashes uncommitted changes and pulls.
 - **The user** answers questions and runs the steps agents may not do: anything touching the real
   home folder, `claude mcp add`, and live runs with their own Claude account.
@@ -32,16 +32,17 @@ and where everything is. It holds no counts: take every number from the files na
 | A visual status page for the user | the reax Readiness Report artifact, https://claude.ai/artifact/TD5Qbswhj4bRPETfcJC5vf |
 
 ## The current direction
-- **Milestone:** the Mac first run, reax 0.1.0 (D-57). Its items M0 to M7, their review state and
-  how either side resumes are in `EXECUTION-STATE.md`, **Active**. Then the version commit, and stop
-  for the user's own first run.
-- **Waiting for the user:** D-61, what may hold the 0.1.0 release.
+- **Milestone:** the Mac first run, reax 0.1.0 (D-57), is finished. Its record is the last entry of
+  **Done** in `EXECUTION-STATE.md`.
+- **Waiting for the user:** their own first run with Claude on the Mac; their answers to the four questions
+  under **Next** in `EXECUTION-STATE.md` (D-61, what may hold a release, is the first); and the choice of the
+  next wave.
 - **Working style (D-58):** reviews fail only on blockers; reversible choices are decided without
   asking; each item has a 4-hour time box; low-risk changes get one review pass. The hard limits in
   `CLAUDE.md` §1 are unchanged.
-- **After 0.1.0:** re-triage the parked items under the severity rule (COD Part B has an open
-  blocker and does not land as it stands), then SBX-W (Windows engine enforcement, design first),
-  then the rest of Wave 3 of the breadth plan.
+- **The recorded order after the first run:** re-triage the parked items under the severity rule (COD
+  Part B has an open blocker and does not land as it stands), then SBX-W (Windows engine enforcement,
+  design first), then the rest of Wave 3 of the breadth plan.
 
 ## How to advise
 For a conversation that advises while another session builds:

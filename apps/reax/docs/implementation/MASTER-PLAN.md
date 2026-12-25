@@ -14,8 +14,8 @@ waves in `BREADTH-COVERAGE.md`: one first package per component, in this order:
    then JS (JSE); EVD, FMT (OTH), the rest of FW's rows (CLI) and BEN.
 4. **Wave 4:** the supporting infrastructure (FAIL, REL and the others), then the breadth gate.
 
-The 0.1.0 milestone (the Mac first run) goes ahead of SBX-W and the rest of Wave 3 (D-57). Its MCP
-server, `reax mcp`, runs without the daemon; DMN's MCP over HTTP and through the daemon stay as below.
+The 0.1.0 milestone (the Mac first run) went ahead of SBX-W and the rest of Wave 3 (D-57) and is
+finished. Its MCP server, `reax mcp`, runs without the daemon; DMN's MCP over HTTP and through the daemon stay as below.
 
 The rest of NAT-4 (the PE COFF symbol table, crash dumps, ARM64 `.pdata`) resumes after the gate.
 Where a wave runs a package before a dependency named in the table below, `BREADTH-COVERAGE.md`

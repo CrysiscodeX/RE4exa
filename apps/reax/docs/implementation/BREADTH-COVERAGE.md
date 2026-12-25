@@ -117,12 +117,13 @@ the fixtures job and the parity job, unless another run is named.
   imports and overview; strings, bytes, search, entropy, address mapping; ELF notes; Go build info
   and pclntab; PE resources and load configuration; Mach-O load commands and code signatures; GGUF
   and safetensors headers; Rust `.dep-v0`. Each against an independent key.
-- **Gaps:** 34 rows (MISSING-CAPABILITIES, NAT): ObjC, Swift, dyld resolution, crashes and Apple IPS,
-  PE certificates (blocked: no signed sample), the PE COFF symbol table, ARM64 `.pdata` (parked), and
-  the x64 `.pdata` section-bound defect. The REA-C07 and REA-C14 family rows have every named member
-  covered but carry no family tag; whether they may be tagged needs review.
-- **Next:** none in the breadth waves (deep work, D-13), except fixing the x64 `.pdata` defect,
-  which is a defect in committed code (EXECUTION-STATE, **Known defects**).
+- **Gaps:** 34 rows (MISSING-CAPABILITIES, NAT): ObjC, Swift, dyld resolution, crashes and Apple
+  IPS, PE certificates (blocked: no signed sample), the PE COFF symbol table and ARM64 `.pdata`
+  (parked). 0.1.0 (M0, M6, M7, M8) corrected wrong answers and false "complete" in these readers;
+  what stays open is in EXECUTION-STATE, **Open follow-ups**. The REA-C07 and REA-C14 family rows
+  have every named member covered but carry no family tag; whether they may be tagged needs review.
+- **Next:** none in the breadth waves (deep work, D-13). The x64 `.pdata` defect named here before was
+  fixed by `175f614`.
 
 ### CLI, tool surface, CLI and output: PARTIAL_VERIFIED
 - **Evidence:** `src/cli.ts`, `src/format/*`, `src/ops/{page,registry,schema}.ts`, `src/errors.ts`,
@@ -134,7 +135,7 @@ the fixtures job and the parity job, unless another run is named.
   response budget; `--token-limit`, `--filter-output`, `--llms`; one registry generating
   `operations.md`, `tools.json` and the ledger mappings.
 - **Gaps:** REA-C03 (rea's command surface), REA-C04 (schema profiles, needs DMN), REA-C37 (the
-  error contract: reax adds 3 codes to core's table), LEAN-C09 (batched calls).
+  error contract: reax adds 30 codes of its own to core's table, in `src/errors.ts`), LEAN-C09 (batched calls).
 - **Next (Wave 3):** the error contract and batched calls (REA-C37, LEAN-C09). Oracle: a static scan
   of every `CoreError(` call site must find each code in the table with category, retryable and
   remediation; a batch with a failing member reports it and runs the rest.
@@ -338,7 +339,7 @@ the fixtures job and the parity job, unless another run is named.
     sessions and targets (REA-C05 and its five tools), progress and cancellation (REA-C36); REA-C33
     and REA-C39 are owned by SNAP and PROC;
   - MCP over stdio exists as `reax mcp`, without the daemon (0.1.0's M1, `RX-MCP/*`: reviewed, CI
-    green on `85debf3`); REA-C01 stays untagged. `tools/list` is 16,262 of 16,384 bytes;
+    green on `85debf3`); REA-C01 stays untagged. `tools/list` is 16,372 of 16,384 bytes;
   - the daemon does not own `pm.db` (D-23's reopen trigger untouched);
   - Windows: no ACL on the token file or pipe (D-25); SR-9 open;
   - the other follow-ups in EXECUTION-STATE.
@@ -536,7 +537,9 @@ Before Wave 3's item 0, item 0a (bounded execution, D-54, split by D-55) landed 
 part 4 (`applyBudget`, `RX-1/budget-trim`) is parked until the breadth gate. SBX-W follows after
 the user's word.
 
-The 0.1.0 milestone (the Mac first run) goes ahead of SBX-W and the rest of Wave 3 (D-57).
+The 0.1.0 milestone (the Mac first run) went ahead of SBX-W and the rest of Wave 3 (D-57) and is finished:
+see `EXECUTION-STATE.md`, **Done**. It added rows of reax's own only; no breadth item changes its status,
+and no rea or leanrea row moves.
 
 After Wave 4 the breadth gate runs, and deep work resumes, starting with the parked and deferred
 NAT-4 items.

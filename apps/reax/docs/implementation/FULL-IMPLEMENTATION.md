@@ -1,9 +1,9 @@
 # What is left after reax 0.1.0
 
-Written 2026-12-24 for the user and for later sessions. It lists the work that remains, why each
-part matters, what it waits for, and what done looks like.
+Written 2026-12-24 for the user and for later sessions, updated 2026-12-25 when 0.1.0 was finished. It
+lists the work that remains, why each part matters, what it waits for, and what done looks like.
 
-**Trust these over this file.** The numbers here were read on that date and will go stale:
+**Trust these over this file.** The numbers here were read on those dates and will go stale:
 - [CAPABILITY-MATRIX.md](CAPABILITY-MATRIX.md): row counts (generated). reax's own rows change
   weekly, so they are only there.
 - [BREADTH-COVERAGE.md](BREADTH-COVERAGE.md): the status of each component.
@@ -27,32 +27,57 @@ It does not disassemble or decompile, open archives or apps, read JavaScript, or
 sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses the first two yet.
 
 ## Known limits of 0.1.0
-- **Not yet used for real.** Nobody has used it in a live Claude session on a Mac, or by hand on
-  Windows; the user's first run will be the first. While it was built, its answers about ordinary
-  files were compared with independent tools: 300 Linux programs and libraries with GNU's `readelf`,
-  25 Windows files (18 of them from two npm packages, 7 small test programs) with `pefile`, and 364
-  files on a Mac with an Apple chip and 324 on an Intel Mac, most of them macOS's own programs, with
-  Apple's tools. The function addresses of 15 Go programs, and of a small one built with nine versions
-  of Go, were compared with Go's own `nm`. What this found wrong is fixed, except what
-  `EXECUTION-STATE.md` lists under **Open follow-ups**.
+- **Not yet used for real.** Its tests run in CI on Linux, Windows and both kinds of Mac. But nobody has
+  used it in a live Claude session, by hand on the user's Mac, or by hand on Windows; the user's first run
+  will be the first. While it was built, its answers about ordinary files were compared with
+  independent tools: 300 Linux programs and libraries with GNU's `readelf`, 25 Windows files (18 of
+  them from two npm packages, 7 small test programs) with `pefile`, and 364 files on a Mac with an
+  Apple chip and 324 on an Intel Mac, most of them macOS's own programs, with Apple's tools. So were 324
+  programs and libraries published in the Python and npm registries (94 for the Mac, 117 for Windows, 113
+  for Linux and other systems). The names that Mac files export were read a second time by another program
+  (1,324 files, or parts of files for one processor), 4,148 programs and libraries of a Linux system were
+  checked for Go with Go's own tool, and 349 published files for Rust with a plain text search. The function
+  addresses of 15 Go programs, of a small one built with nine versions of Go, and of 62 Go programs on Macs
+  were compared with Go's own tools. What this found wrong is fixed, except what `EXECUTION-STATE.md` lists
+  under **Open follow-ups**.
 - **"Partial" is common.** It means that part of the file was not read or not listed, and
   `limitations` says which part. Often it is harmless: `inventory.native` shows 200 names per list
   unless asked for more, so about one in six real Linux programs and libraries comes out partial (of
   programs alone, about one in seven). In lists of over 100,000 names (10,000 for WebAssembly), the
   200 shown may not be the first in the alphabet. Function lists and overviews are also partial for
   files with a function table that reax does not read there: many macOS object files (`.o`), where it
-  lists the functions that have a symbol, without sizes, but does not read the unwind table; stripped
-  Go programs for Linux and macOS, where the Go functions are not listed (`inventory.go` lists them);
-  and stripped Linux files that keep a compressed symbol table (`.gnu_debugdata`).
+  lists the functions that have a symbol, without sizes, but does not read the unwind table; Go
+  programs that are stripped or made for Windows, where Go functions can be missing from the list
+  (`inventory.go` has them); and stripped Linux files that keep a compressed symbol table
+  (`.gnu_debugdata`). Answers about a file that holds only debug information are often partial too,
+  because the program itself is not in it. Two reasons are common on a Mac. Most of macOS's programs hold
+  code for two kinds of processor, and a question about symbols, functions or an address is answered for
+  the first unless it names one (`arch`). And some programs, such as uv, keep most names only in their
+  list of exports.
 - **Go programs inside other files:** `inventory.go` lists only those of Go 1.18 and later that name
   their version, and says nothing of the others. A C program with one in writable data is called Go.
 - **Very large programs are slow.** For a 127 MB program on a busy machine, storing its symbols took
   81 seconds and listing its strings 34.
 - **A running question can't be stopped early,** and other questions wait for it.
 - **Some very large results give an error** instead of a shortened answer ("Refused results", below).
+- **Wrong answers that are known and stay in 0.1.0.** On ordinary files these are known. In each, the answer
+  leaves something out and can still say "complete":
+  - stripped Linux programs and libraries: the function list can lack a few start-up functions, almost all of
+    them small helpers that the compiler adds by itself. A note says which tables were read;
+  - Linux programs with neither a full symbol table nor unwind tables, such as bun: the function list holds only
+    a small part of the functions. A note says how much of the code they cover (0.1 % for bun);
+  - WebAssembly modules: the symbol list lacks the names of global variables, data segments and so on. A note
+    says which kinds of names are left out.
+
+  Some answers about Mac programs leave something out and say so. Every answer of `search.symbols` says that only
+  the names that reax stored are found. Some programs, such as uv, have most names only in the list of exports,
+  which `inventory.native` shows. A symbol list narrowed to thread-local variables (`kind=tls`) is empty and says
+  that those the file names are listed as `object`.
+
+  The other known cases need a file that is damaged, made on purpose or rare. All of them are the first points
+  under **Open follow-ups** in `EXECUTION-STATE.md`. Whether they may stay is for the user to say (D-61).
 - **Files made to cause trouble.** reax never runs the file and limits what it reads. A file built on
-  purpose may still make it slow or crash; such cases found late are listed as follow-ups and do not
-  hold 0.1.0. A wrong answer or a false "complete" does (D-61, awaiting the user's agreement).
+  purpose may still make it slow, or make it stop with an error.
 - **Install it only from this repository,** reax and its core package together. The package called
   `reax` on npm (0.0.1, from 2022) is not this project, and the core package's name is free for anyone
   to take.
@@ -87,8 +112,8 @@ sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses 
 | **Results over 1 MiB** | The user gets an error instead of a partial answer | `applyBudget`, or paging, below | Every operation returns something useful for a large file |
 | **Cancelling** | Cancelling a slow read does nothing until it ends, and other calls wait | Moving reads to worker threads or child processes; the daemon as built blocks in the same way | Any operation stops soon after it is cancelled |
 
-- **Tool list size:** 16,262 of 16,384 bytes with 21 tools, measured 2026-12-25 (the limit is in
-  `src/mcp/catalog.ts`). An average tool takes about 770 bytes and 122 are left, so **the next new
+- **Tool list size:** 16,372 of 16,384 bytes with 21 tools, measured 2026-12-25 (the limit is in
+  `src/mcp/catalog.ts`). An average tool takes about 780 bytes and 12 are left, so **the next new
   tool does not fit**. The choices are shorter descriptions, fewer tools with an
   `operation` argument, or a larger limit. Settle it before MOB or COD adds tools (D-57 says to
   reopen the question at this point).
@@ -106,7 +131,7 @@ sandbox, the LLVM adapter and the daemon are built and tested, but no tool uses 
   has no TOML reader, and one would be a new dependency (D-49). *Done:* setup and uninstall leave the
   rest of the file unchanged, and CI checks the tool list against each client's schema rules.
 - **The generated skill (SKL).** A short guide that tells the assistant when to use which tool. *Why:*
-  without it, the assistant has only the tool descriptions and six lines of server instructions, and
+  without it, the assistant has only the tool descriptions and seven lines of server instructions, and
   may not pick reax. *Depends on:* the tool shape being settled. *Done:* generated from the operations,
   with each command in it run in CI.
 - **leanrea's router (SET).** A table from file type to the first thing to try. It exists as data in
@@ -140,6 +165,16 @@ file, and the re-triage has to confirm them.
 - **ARM64 `.pdata`** has to keep 0.1.0's rule that an unread table is named and makes the result
   partial. Finding (b), a missing test, and the advisory (c) are not blockers. *Done:* functions equal
   LLVM's list, and an unreadable table is always reported.
+
+## What the readers still leave out
+Left open when 0.1.0 was finished; the details are in `EXECUTION-STATE.md`, **Open follow-ups**.
+
+| Missing | Why it matters | Done |
+|---|---|---|
+| **More tables with functions:** the compressed symbol table of stripped Linux programs, the unwind tables of macOS and of 32-bit ARM Linux, and Go's own table in the general function list | Stripped programs show fewer functions than they have. reax names the table it did not read and says "partial" | The functions equal an independent tool's |
+| **No wrong answer that is known:** the cases in the known limits above, those on ordinary files first | A wrong answer that says "complete" misleads | Each case has a test, and the answer is right or says "partial" |
+| **More kinds of file:** static libraries, macOS installer packages, bzip2, xz, GIF, TIFF, fonts and others | reax calls them "unknown" | `identify.file` agrees with the system's `file` |
+| **The comparison with independent tools in CI on Linux and Windows.** On the Mac, CI does it for a fixed set of programs | It found faults in ordinary files that no test had shown | A CI step on each system, with a list of the differences that are allowed |
 
 ## Parts not built yet
 `BREADTH-COVERAGE.md` marks these 21 items NOT_BUILT and names a first step for most. It also lists
