@@ -208,21 +208,29 @@ test("[-RX-INSTALL/tarball] a reax tarball without dist/, or with files that sho
 }, async () => {
   await inTemp((dir) => {
     const [pkg, tmp, home] = ["pkg", "tmp", "home"].map((d) => join(dir, d)) as [string, string, string];
-    for (const d of [tmp, home, ...["bin", "src/sandbox", "test"].map((s) => join(pkg, s))])
+    for (const d of [tmp, home, ...["bin", "src/sandbox", "skills/leanrea", "test"].map((s) => join(pkg, s))])
       mkdirSync(d, { recursive: true });
-    for (const f of ["README.md", "bin/reax.mjs", "src/cli.ts", "src/sandbox/landlock.py", "test/a.test.ts"])
+    for (const f of [
+      "README.md",
+      "bin/reax.mjs",
+      "src/cli.ts",
+      "src/sandbox/landlock.py",
+      "skills/leanrea/SKILL.md",
+      "skills/leanrea/LICENSE",
+      "test/a.test.ts",
+    ])
       writeFileSync(join(pkg, f), "x");
     const pack = (files: string[]) => {
       writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "reax", version: "0.0.0", files }));
       run(["npm", "pack", "--ignore-scripts", "--pack-destination", dir], pkg, cleanEnv(home));
       return join(dir, "reax-0.0.0.tgz");
     };
-    let r = rehearsal(tmp, "--reax", pack(["bin", "dist", "src"]));
+    let r = rehearsal(tmp, "--reax", pack(["bin", "dist", "src", "skills"]));
     assert.equal(r.code, 1, r.out);
     assert.match(r.err, /the reax tarball lacks dist\/cli\.js$/m);
     mkdirSync(join(pkg, "dist"));
     writeFileSync(join(pkg, "dist", "cli.js"), "x");
-    r = rehearsal(tmp, "--reax", pack(["bin", "dist", "src", "test"]));
+    r = rehearsal(tmp, "--reax", pack(["bin", "dist", "src", "skills", "test"]));
     assert.equal(r.code, 1, r.out);
     assert.match(r.err, /holds files it should not: test\/a\.test\.ts$/m);
   });
