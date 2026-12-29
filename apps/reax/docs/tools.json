@@ -731,6 +731,94 @@
    "annotations": {
     "readOnlyHint": true
    }
+  },
+  {
+   "name": "rea_tools",
+   "description": "Find the tool for deeper work in rea's set: decompiling and disassembly, call graphs, apps and archives, Android, .NET, JavaScript and Electron, SQLite, firmware, comparison, runtime. Search by words, or pass name for one tool's arguments; run it with rea.call.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Words the tool's name or description must hold"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 100,
+      "description": "One tool: its full description and arguments"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300,
+      "default": 40
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "rea_call",
+   "description": "Run one of rea's tools (see rea.tools). Tools without a path argument work on the opened target: name it in open. Some rea tools run programs, reach devices or the network, or change files. reax does not check rea's answers.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "tool": {
+      "type": "string",
+      "maxLength": 100,
+      "description": "The tool's name, from rea.tools"
+     },
+     "arguments": {
+      "type": "object",
+      "description": "Its arguments; paths are relative to the workspace"
+     },
+     "open": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "File to open first (it stays open for later calls)"
+     },
+     "timeout_ms": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 1800000,
+      "default": 120000
+     }
+    },
+    "required": [
+     "tool"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "guide_read",
+   "description": "How to approach a target: leanrea (the fastest plain shell command for each kind of file, and the traps) or rea (how to work with rea's tools).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "guide": {
+      "type": "string",
+      "enum": [
+       "leanrea",
+       "rea"
+      ],
+      "default": "leanrea"
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
   }
  ]
 }

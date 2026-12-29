@@ -559,6 +559,82 @@ Result includes:
 {"page":{"total":2}}
 ```
 
+## analyze
+
+### `rea.tools`
+
+Find the tool for deeper work in rea's set: decompiling and disassembly, call graphs, apps and archives, Android, .NET, JavaScript and Electron, SQLite, firmware, comparison, runtime. Search by words, or pass name for one tool's arguments; run it with rea.call.
+
+Effect: read. Cost: cheap. Output from the target is not target text. Platforms: linux, darwin, win32.
+
+| Argument | Type | Required | Default | Meaning |
+|---|---|---|---|---|
+| `query` | string (≤ 200 chars) | no |  | Words the tool's name or description must hold |
+| `name` | string (≤ 100 chars) | no |  | One tool: its full description and arguments |
+| `offset` | integer (≥ 0) | no | `0` |  |
+| `limit` | integer (≥ 1, ≤ 300) | no | `40` |  |
+
+Example: Find the SQLite reader.
+
+```json
+{"operation":"rea.tools","query":"sqlite database"}
+```
+
+Result includes:
+
+```json
+{"items":[{"name":"inspect_sqlite_database"}]}
+```
+
+### `rea.call`
+
+Run one of rea's tools (see rea.tools). Tools without a path argument work on the opened target: name it in open. Some rea tools run programs, reach devices or the network, or change files. reax does not check rea's answers.
+
+Effect: exec. Cost: deep. Output from the target is untrusted (inside the untrusted-content envelope, or, with `--format json` or `jsonl`, in the JSON's strings). Platforms: linux, darwin, win32.
+
+| Argument | Type | Required | Default | Meaning |
+|---|---|---|---|---|
+| `tool` | string (≤ 100 chars) | yes |  | The tool's name, from rea.tools |
+| `arguments` | object | no |  | Its arguments; paths are relative to the workspace |
+| `open` | string (≤ 4096 chars) | no |  | File to open first (it stays open for later calls) |
+| `timeout_ms` | integer (≥ 1000, ≤ 1800000) | no | `120000` |  |
+
+Example: Read a program's build notes with rea.
+
+```json
+{"operation":"rea.call","tool":"inspect_elf_notes","arguments":{"path":"hello-x86_64-linux-gnu.2.28-g"}}
+```
+
+Result includes:
+
+```json
+{"engine":{"id":"rea"},"tool":"inspect_elf_notes"}
+```
+
+## fetch
+
+### `guide.read`
+
+How to approach a target: leanrea (the fastest plain shell command for each kind of file, and the traps) or rea (how to work with rea's tools).
+
+Effect: read. Cost: cheap. Output from the target is not target text. Platforms: linux, darwin, win32.
+
+| Argument | Type | Required | Default | Meaning |
+|---|---|---|---|---|
+| `guide` | "leanrea" \| "rea" | no | `"leanrea"` |  |
+
+Example: leanrea's guide.
+
+```json
+{"operation":"guide.read","guide":"leanrea"}
+```
+
+Result includes:
+
+```json
+{"guide":"leanrea"}
+```
+
 ## session
 
 ### `session.index`

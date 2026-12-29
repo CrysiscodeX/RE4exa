@@ -15,6 +15,9 @@ Short names such as COD or SBX-W are the component names in `BREADTH-COVERAGE.md
 in [DECISION-LOG.md](DECISION-LOG.md). "Done" also always means: tests pass in CI on every platform
 the row names, checked against an independent tool where reax reports facts about a file.
 
+**Changed on 2026-12-29:** rea, leanrea and the Kuna decompiler are now reachable through reax. This file
+describes reax's own code as of 0.1.0; [MERGE-PLAN.md](MERGE-PLAN.md) says what the merge added.
+
 ## What 0.1.0 does
 1. It reads files without running them: Linux, Windows, macOS and WebAssembly binaries, Go and Rust
    programs, AI model files, and the strings, bytes and entropy of any file.

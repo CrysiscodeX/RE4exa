@@ -7,7 +7,7 @@ import type { Operation } from "../ops/types.ts";
 
 /** The most bytes the tools/list result takes as JSON: a client may load it into every
  * conversation. test/mcp.test.ts checks it. */
-export const TOOL_LIST_MAX = 16_384;
+export const TOOL_LIST_MAX = 24_576;
 
 export interface McpTool {
   name: string;

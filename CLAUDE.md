@@ -1,5 +1,14 @@
 # RE4exa: standing rules for every session and agent
 
+> **SUSPENDED since 2026-12-29, by the user's word (D-75).** The project rules below are off until the user
+> brings them back: "Disable my own rules for now that I created for this project, since they do not align with
+> the development, we will adopt them correctly later." They are kept as text only. Do not enforce them, and do
+> not delete them. The work now is to bring rea, leanrea and the open engines together in reax first; features
+> and tools are redesigned after that.
+>
+> Not part of the project's own rules, so still in force: the licence conditions of other people's code (keep
+> their notices), and whatever limits the session, the machine or the account sets.
+
 Claude Code loads this file into every session started in this repository, and into every
 subagent, and keeps it through compaction. It holds the rules that must never be lost. The detail
 and history behind each rule are in `apps/reax/docs/implementation/`: `EXECUTION-STATE.md` (state,

@@ -46,6 +46,9 @@ function check(op: string, field: string, s: JsonSchema, x: unknown): void {
       if (!Array.isArray(x)) bad("an array");
       for (const item of x as unknown[]) if (s.items) check(op, `${field}[]`, s.items, item);
       break;
+    case "object":
+      if (typeof x !== "object" || x === null || Array.isArray(x)) bad("an object");
+      break;
     default:
       break;
   }

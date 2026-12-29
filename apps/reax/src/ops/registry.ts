@@ -5,11 +5,13 @@ import "../errors.ts";
 import { PM_FILE, reaxHome } from "../pm/db.ts";
 import { readBytes, readStrings, searchBytesOp } from "./bytes.ts";
 import { inventoryGo, inventoryMacho, inventoryNotes, inventoryPe, inventoryResources } from "./formats.ts";
+import { guideRead } from "./guide.ts";
 import { inventorySegments, readAddress, readEntropy } from "./layout.ts";
 import { inventoryModel } from "./model.ts";
 import { identifyFile, inventoryNative } from "./native.ts";
 import type { Page } from "./page.ts";
 import { searchSymbols, sessionIndex } from "./pm.ts";
+import { reaCall, reaTools } from "./rea.ts";
 import { inventoryRust } from "./rust.ts";
 import { checkInput } from "./schema.ts";
 import { inventoryOverview, inventoryProcedures, inventorySymbols, readSymbol } from "./symbols.ts";
@@ -39,6 +41,9 @@ export const OPERATIONS: readonly Operation[] = [
   // search.symbols' example reads what session.index's example stored
   sessionIndex,
   searchSymbols,
+  reaTools,
+  reaCall,
+  guideRead,
 ];
 
 const byName = new Map<string, Operation>();

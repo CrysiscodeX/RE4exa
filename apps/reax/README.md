@@ -117,6 +117,24 @@ contain details of your machine (paths, `PATH`, folder names). This repository i
 results private. Mac and Windows results are reported separately. The rules are in
 [`bench/PREREG-v2-smoke.md`](bench/PREREG-v2-smoke.md).
 
+## Tools from other projects
+
+reax can use all of [rea](https://github.com/morluto/rea)'s tools (MIT; installed by `npm install` as an optional
+dependency, run as its own process), the [Kuna](https://github.com/Noelo-Lab/kuna) decompiler (Apache-2.0) and
+[leanrea](https://github.com/aicodeking/leanrea)'s guide (MIT).
+
+```sh
+reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256
+reax op rea.tools query=decompile              # find a tool
+reax op rea.tools name=procedure_pseudo_code   # its arguments
+reax op rea.call tool=procedure_pseudo_code open=./program 'arguments={"procedure":"main"}'
+reax op guide.read                             # leanrea: the fastest command for each kind of file
+```
+
+`rea.call` works outside reax's sandbox, and some of rea's tools run programs, reach devices or the network, or
+change files. reax passes on rea's answers without checking them. What is merged and what comes next:
+[MERGE-PLAN.md](docs/implementation/MERGE-PLAN.md).
+
 ## Daemon (ADR 0007; first slice)
 
 `reax serve` runs the daemon in the foreground for the home in `REAX_HOME` (or `<home>/.reax`);

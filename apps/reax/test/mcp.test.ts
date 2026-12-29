@@ -318,7 +318,7 @@ test(
       const { result } = await c.request("tools/list");
       assert.deepEqual(result, read("docs/tools.json"), "docs/tools.json is current (npm run gen)");
       const bytes = Buffer.byteLength(JSON.stringify(result));
-      assert.equal(TOOL_LIST_MAX, 16_384);
+      assert.equal(TOOL_LIST_MAX, 24_576);
       assert.ok(bytes <= TOOL_LIST_MAX, `${bytes} bytes`);
       assert.equal(result.tools.length, OPERATIONS.length);
       for (const [i, op] of OPERATIONS.entries()) {

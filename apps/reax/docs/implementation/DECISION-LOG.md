@@ -1120,3 +1120,23 @@ Decided by the Orchestrator, without asking the user; commit `06b3736`.
   Assay's tests.
 - **To undo it:** set `SLOW` to 1 for every machine, and take the Intel Mac's limit out of five test titles and
   the ledger title of `RX-1/document-fields`. The Intel Mac can then turn CI red on code that is no slower.
+
+## D-75 (2026-12-29) The project's own rules are suspended
+- **Decided by the user:** "We will reconfigure and redesign these features and tools after everything has been
+  brought together. Disable my own rules for now that I created for this project, since they do not align with the
+  development, we will adopt them correctly later."
+- **Applied:** `CLAUDE.md` says at its top that its rules are off; their text stays. With them go the clean-room
+  rule ("no copied code"), the limit of one runtime dependency and the work-order loop.
+- **Still in force:** the licences of other people's code, and the limits that the session, the machine or the
+  account sets. The Bash hook and the agent files were not changed.
+
+## D-76 (2026-12-29) rea, leanrea and Kuna are merged through a bridge
+- **Decided:** rea runs as its own process behind two operations, `rea.tools` and `rea.call`; leanrea's guide is
+  copied; Kuna is downloaded on request. See [MERGE-PLAN.md](MERGE-PLAN.md).
+- **Why a bridge and not copied code:** all of rea is reachable at once, and an update of rea is a version number.
+- **Why two operations:** rea's own tool list takes 3.5 MB; a client loads the list into every conversation.
+- **New public names:** `rea.tools`, `rea.call`, `guide.read`, `reax engine install kuna`, `REAX_REA`,
+  `tool_failed`. The limit of the tool list goes from 16,384 to 24,576 bytes.
+- **What it costs:** `npm install` brings about 130 more packages (170 MB). They are optional: without them the 21
+  own operations and leanrea's guide still work.
+- **To undo it:** remove `src/bridge`, `src/ops/rea.ts`, `src/ops/guide.ts`, `skills/` and the dependency.

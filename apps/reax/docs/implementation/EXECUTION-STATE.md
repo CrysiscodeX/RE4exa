@@ -1469,6 +1469,9 @@ only where an entry below already records the closure.
     none recorded.
 
 ## Active
+- **Merge of rea, leanrea and the open engines** (D-75, D-76, since 2026-12-29): plan and state in
+  [MERGE-PLAN.md](MERGE-PLAN.md). The project's own rules are suspended meanwhile.
+- CI of `d7ff1a1` had no Apple-silicon machine: its `macos-15` lane was cancelled with zero steps.
 Nothing. The 0.1.0 milestone is finished; its record is the last entry of **Done**.
 
 ## Wave 2 summary

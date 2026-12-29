@@ -6,6 +6,32 @@ test files, requires. Keep it with any copy of the repository, and with any pack
 
 ## Copied code (its MIT licence asks that this notice travel with every copy)
 
+### aicodeking/leanrea, commit 09ba4aa0217f82cd880f855a60b877f59f39b22b
+
+Copied unchanged into `apps/reax/skills/leanrea/` (SKILL.md and LICENSE).
+
+MIT License
+
+Copyright (c) 2026 AICodeKing
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ### stablyai/orca, commit 997d34b04389665795966ec4c0325b5cbfabf9ee
 
 Copied into `packages/core/src/vendor/orca-process-host/` (subprocess execution, output bounds,

@@ -34,6 +34,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoreError, isCoreError } from "@re4exa/core/errors";
 import { envelope } from "@re4exa/core/policy/taint";
+import { installKuna } from "./bridge/kuna.ts";
 import { CALL_TIMEOUT_MS, daemonCall, daemonSession } from "./daemon/client.ts";
 import { checkHome, files, POSIX, readSmall } from "./daemon/paths.ts";
 import { type DaemonOptions, startDaemon, validateBind } from "./daemon/server.ts";
@@ -455,6 +456,10 @@ export async function main(argv: string[]): Promise<number> {
       });
     }
     if (cmd === "setup" || cmd === "uninstall") return setupCommand(cmd, rest, out);
+    if (cmd === "engine" && rest[0] === "install" && rest[1] === "kuna" && rest.length === 2) {
+      out(toJson(await installKuna(reaxHome()), 1));
+      return 0;
+    }
     if (cmd === "doctor") return await doctorCommand(rest, out);
     if (cmd === "mcp") return await mcp(rest);
     if (cmd === "serve") return await serve(rest, out);
@@ -463,7 +468,7 @@ export async function main(argv: string[]): Promise<number> {
       if (code !== null) return code;
     }
     const help = cmd === undefined || cmd === "--help" || cmd === "-h";
-    const usage = `usage: reax setup|uninstall [--client claude-code] [--yes] [--json] | reax doctor [--json] | reax mcp [--workspace dir] | reax serve [--tcp [--host 127.0.0.1|::1] [--port N]] | reax daemon start [--tcp ...] | reax daemon ping|status|shutdown | reax daemon run <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--timeout-ms N] [--format ...] [--filter-output ...] [--token-limit N] | reax daemon jobs | reax daemon cancel <job> | reax op --list | reax --llms | reax --version | reax --help | reax describe <operation> | reax op <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--format ${FORMATS.join("|")}] [--filter-output a.b,c] [--token-limit N]`;
+    const usage = `usage: reax setup|uninstall [--client claude-code] [--yes] [--json] | reax doctor [--json] | reax engine install kuna | reax mcp [--workspace dir] | reax serve [--tcp [--host 127.0.0.1|::1] [--port N]] | reax daemon start [--tcp ...] | reax daemon ping|status|shutdown | reax daemon run <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--timeout-ms N] [--format ...] [--filter-output ...] [--token-limit N] | reax daemon jobs | reax daemon cancel <job> | reax op --list | reax --llms | reax --version | reax --help | reax describe <operation> | reax op <operation> [key=value ...] [--json '{...}'] [--workspace dir] [--format ${FORMATS.join("|")}] [--filter-output a.b,c] [--token-limit N]`;
     (help ? process.stdout : process.stderr).write(`${usage.replaceAll(" | reax ", "\n       reax ")}\n`);
     return help ? 0 : 2;
   } catch (e) {

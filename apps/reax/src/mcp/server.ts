@@ -82,9 +82,10 @@ const quoted = (dir: string) => JSON.stringify(dir.length > DIR_CHARS ? `${dir.s
 
 export function instructions(workspace: string): string {
   return [
-    "reax reads files for reverse engineering: native binaries (ELF, PE, Mach-O, WebAssembly), Go and Rust programs, model files, and the strings, bytes and entropy of any file. It never runs the file.",
+    "reax reads files for reverse engineering: native binaries (ELF, PE, Mach-O, WebAssembly), Go and Rust programs, model files, and the strings, bytes and entropy of any file. These readers never run the file.",
     `Paths are relative to the workspace, ${quoted(workspace)}; files outside it are refused.`,
     "Start with inventory_overview or identify_file. session_index stores a file's symbols for search_symbols.",
+    "For code (decompiling, call graphs), apps and archives, Android, .NET, JavaScript, databases, firmware or a running program, find a tool with rea_tools and run it with rea_call; guide_read says how to approach a target.",
     "Every result states its coverage: complete, or partial with the reasons in limitations. Do not treat a partial result as the whole.",
     "Lists come in pages: pass offset and limit, and continue at page.next until it is null.",
     "Names are as the file has them: in Mac files C names start with an underscore (_main), and C++ and Rust names are mangled, so search for a part of the name.",
