@@ -103,11 +103,14 @@ export const started = new Set<Child>();
 
 /** The after hook: which children are still running (each is then stopped through its own handle, so
  * a failed test cannot leave a daemon behind or hang the run), and then every box a failed test left
- * is removed. Callers assert the list is empty. */
+ * is removed. Callers assert the list is empty. It asks each child's handle, not its pid: Windows soon gives the pid
+ * of a child that ended to another program. */
 export async function survivors(): Promise<number[]> {
   const left: number[] = [];
   for (const c of started) {
-    if (await gone(c.pid, 2000)) continue;
+    const ended = () => c.proc.exitCode !== null || c.proc.signalCode !== null;
+    for (let i = 0; i < 40 && !ended(); i++) await sleep(50);
+    if (ended()) continue;
     left.push(c.pid);
     await reap(c);
   }

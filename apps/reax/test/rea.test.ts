@@ -173,12 +173,8 @@ for (const [name, e] of Object.entries(ENGINES))
     assert.equal(engineProgram(home, name), null);
     assert.ok(!readdirSync(home).includes("engines"));
     // an installed one is used as it is, without a download, and rea is told where it is
-    const file = join(
-      home,
-      "engines",
-      `${name}-${e.version}`,
-      `${e.program}${process.platform === "win32" ? ".exe" : ""}`,
-    );
+    const exe = process.platform === "win32" && !e.program.endsWith(".jar") ? ".exe" : "";
+    const file = join(home, "engines", `${name}-${e.version}`, `${e.program}${exe}`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, "");
     assert.equal((await installEngine(home, name, () => assert.fail("downloaded"))).reused, true);
