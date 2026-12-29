@@ -24,4 +24,5 @@ Limits fixed in code:
 | Worker depth | 1 |
 | Tool text result | 8 KB, with the rest behind a handle |
 | `assay_exec` | 30 s and 1 MiB of output |
+| `assay_rea_call` | 120 s, or `timeout_ms` up to 30 min |
 | Crash-loop parking | after 5 crashes |

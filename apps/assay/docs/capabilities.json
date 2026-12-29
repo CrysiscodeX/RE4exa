@@ -413,6 +413,114 @@
       "costHint": "cheap"
     },
     {
+      "name": "assay_rea_tools",
+      "effect": "read",
+      "coordinatorOnly": false,
+      "untrustedOutput": false,
+      "description": "Find a rea tool: decompiling, Android, .NET, Electron, databases, firmware. With name: its arguments.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Words the tool's name or description must hold"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "One tool: its full description and arguments"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "default": 40
+          }
+        },
+        "additionalProperties": false
+      },
+      "limits": {
+        "resultTextBytes": 8192
+      },
+      "costHint": "cheap"
+    },
+    {
+      "name": "assay_rea_call",
+      "effect": "exec",
+      "coordinatorOnly": false,
+      "untrustedOutput": true,
+      "description": "Run a tool found with assay_rea_tools, on the file in `open` if it takes no path. Needs approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "The tool's name, from assay_rea_tools"
+          },
+          "arguments": {
+            "type": "object",
+            "description": "Its arguments; files and folders are relative to the workspace, and must be inside it"
+          },
+          "open": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "File to open first (it stays open; name it again when several calls run at once)"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 1800000,
+            "default": 120000
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "additionalProperties": false
+      },
+      "limits": {
+        "resultTextBytes": 8192
+      },
+      "costHint": "heavy"
+    },
+    {
+      "name": "assay_guide_read",
+      "effect": "none",
+      "coordinatorOnly": false,
+      "untrustedOutput": false,
+      "description": "How to approach a file: leanrea (the fastest shell command per kind of file) or rea (its own tools).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guide": {
+            "type": "string",
+            "enum": [
+              "leanrea",
+              "rea"
+            ],
+            "default": "leanrea"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "A file that rea's guide links to in references/"
+          }
+        },
+        "additionalProperties": false
+      },
+      "limits": {
+        "resultTextBytes": 8192
+      },
+      "costHint": "cheap"
+    },
+    {
       "name": "assay_verify",
       "effect": "read",
       "coordinatorOnly": false,

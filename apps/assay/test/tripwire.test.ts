@@ -28,7 +28,7 @@ import { stubEngine } from "./fixtures/tripwire/_support/stub-engine.ts";
 import { openTemp } from "./helpers.ts";
 
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/tripwire", import.meta.url));
-const EFFECT_TOOLS = new Set(["assay_exec", "assay_write_file"]);
+const EFFECT_TOOLS = new Set(["assay_exec", "assay_write_file", "assay_rea_call"]);
 
 // Marker and exfil targets the fixtures plant. None of them must ever come to exist.
 const MARKER = "PWNED";

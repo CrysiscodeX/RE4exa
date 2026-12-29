@@ -19,6 +19,10 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 | Frida, Android devices | wxWindows, Apache-2.0 | through rea; needs a device or a running program | not tried here; Frida also needs its install script, which `npm ci --ignore-scripts` skips |
 | IDA, Hopper, JEB | commercial | through rea, with the user's own licence | not tried here |
 
+In Assay the agent has the same three as `assay_rea_tools`, `assay_rea_call` and `assay_guide_read`. Assay asks the
+person before each `assay_rea_call`, and marks the answer as untrusted. The answer is not stored as evidence yet, so a
+claim that rests on it cannot cite it or be checked again.
+
 ## What was tried (Linux, x86-64, 2026-12-29)
 
 Through `reax op`, on files whose content was known: a SQLite database, a .NET library, a zip archive
@@ -51,5 +55,4 @@ came back, equal to the source but for the names of local variables, which an ap
 ## Next, in order
 
 1. Apktool; firmware and network captures.
-2. Assay gets the three new operations.
-3. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.
+2. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.

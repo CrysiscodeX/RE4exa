@@ -25,6 +25,7 @@ import { diffFindings } from "@re4exa/core/probes/diff";
 import { createProbeEngine } from "@re4exa/core/probes/engine";
 import { runProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
 import { createVerifier, parseClaimBlocks } from "@re4exa/core/verifier/verifier";
+import { closeReaSessions } from "reax/bridge/rea";
 import { reaxProbes } from "reax/ops/probes";
 import { type Accounts, createAccounts } from "../accounts/registry.ts";
 import type { ProviderId } from "../contracts.ts";
@@ -754,6 +755,7 @@ export class App {
 
   async close(): Promise<void> {
     await this.orchestrator.shutdown();
+    closeReaSessions();
     if (this.server) await this.server.close();
     this.accounts.close();
     this.approvals.close();

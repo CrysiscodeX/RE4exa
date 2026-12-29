@@ -32,6 +32,7 @@ function tool(spec: ToolSpec): Json {
       "assay_read_file",
       "assay_search",
       "assay_exec",
+      "assay_rea_call",
       "assay_fetch",
       "assay_verify",
     ].includes(spec.name),

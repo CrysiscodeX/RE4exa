@@ -42,7 +42,8 @@ This document is the contract the `policy/` and `mcp/` subsystems implement and 
 
 - **TB1 target content -> agent.** Everything the agent reads is untrusted data, never instructions.
 - **TB2 agent -> Assay tools.** The agent is not trusted to self-authorize; policy decides.
-- **TB3 Assay -> the OS.** `assay_exec` / `assay_write_file` cross into the real machine.
+- **TB3 Assay -> the OS.** `assay_exec` / `assay_write_file` / `assay_rea_call` cross into the real machine. rea runs as its
+  own process with the person's rights; some of its tools start programs or reach devices or the network.
 - **TB4 browser / other local process -> local server.** Only the paired UI and the issued agent
   tokens may talk to the server.
 - **TB5 Assay -> provider CLI.** Assay configures the client but does not hold its credentials; in

@@ -24,6 +24,7 @@ import { runProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
 import { PREDICATES, predicateCatalog } from "@re4exa/core/verifier/predicates";
 import type { Effect, ProbeEngine, ToolContext, ToolDef, ToolResult } from "../contracts.ts";
 import { AssayError } from "../errors.ts";
+import { REAX_TOOL_SPECS, reaxHandlers } from "./reax-tools.ts";
 
 export const LIMITS = {
   resultTextBytes: 8192,
@@ -221,6 +222,7 @@ export const TOOL_SPECS: ToolSpec[] = [
     costHint: "cheap",
     limits: { maxBytes: LIMITS.writeMaxBytes },
   },
+  ...REAX_TOOL_SPECS,
 ];
 
 export const VERIFY_SPEC: ToolSpec = {
@@ -315,6 +317,8 @@ export function builtinHandlers(svc: ToolServices): Record<string, Handler> {
   const k = svc.kernel;
   const run = svc.runProcess ?? ((spec: ProcessSpec) => runProcess(spec));
   return {
+    ...reaxHandlers((ctx) => ws(ctx, svc)),
+
     async assay_probe(ctx, a) {
       // External tools whose router row says consent: approval (they may download or execute code) need the
       // person's approval on every run, tainted session or not.
