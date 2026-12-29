@@ -306,8 +306,7 @@ test(
     } finally {
       box.done();
     }
-    // 2,048 characters is where older clients cut text (src/mcp/catalog.ts)
-    assert.ok(instructions("w".repeat(5000)).length < 2048, "a very long workspace path is cut");
+    assert.ok(instructions("w".repeat(5000)).length < 2048, "a long path is cut, to fit where older clients cut text");
   },
 );
 
@@ -330,12 +329,8 @@ test(
         assert.deepEqual(t.inputSchema, op.input);
         assert.deepEqual([t.inputSchema.type, t.inputSchema.additionalProperties], ["object", false]);
         // rea.call may run programs or change files: no hint, so a client asks before it runs
-        const hint = { "session.index": false, "rea.call": undefined }[op.name as string];
-        assert.equal(
-          t.annotations?.readOnlyHint,
-          op.name === "session.index" || op.name === "rea.call" ? hint : true,
-          op.name,
-        );
+        const hint = op.name === "rea.call" ? undefined : op.name !== "session.index";
+        assert.equal(t.annotations?.readOnlyHint, hint, op.name);
       }
     });
   },
