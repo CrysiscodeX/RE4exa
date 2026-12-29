@@ -3,7 +3,7 @@
 // here and unpacks it under the reax home; reaEnv (rea.ts) tells rea where it is.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { CoreError } from "@re4exa/core/errors";
 import { runProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
 import "../errors.ts";
@@ -13,7 +13,7 @@ interface Engine {
   /** What it is for, its project and its licence. */
   about: string;
   url: string;
-  /** The program (without .exe) or Java archive that shows it is installed, inside its folder. */
+  /** The program (a name without an extension gets .exe on Windows) or Java archive that shows it is installed, inside its folder. */
   program: string;
   /** rea's setting for it, and whether that takes the program or the program's folder. */
   env: string;
@@ -185,8 +185,7 @@ export const ENGINES: Record<string, Engine> = {
 
 const folder = (home: string, name: string) => join(home, "engines", `${name}-${ENGINES[name]!.version}`);
 
-const program = (e: Engine) =>
-  process.platform === "win32" && !/\.(jar|bat)$/.test(e.program) ? `${e.program}.exe` : e.program;
+const program = (e: Engine) => (process.platform === "win32" && !extname(e.program) ? `${e.program}.exe` : e.program);
 
 /** The installed engine's program, or null. */
 export function engineProgram(home: string, name: string): string | null {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
@@ -173,7 +173,7 @@ for (const [name, e] of Object.entries(ENGINES))
     assert.equal(engineProgram(home, name), null);
     assert.ok(!readdirSync(home).includes("engines"));
     // an installed one is used as it is, without a download, and rea is told where it is
-    const exe = process.platform === "win32" && !e.program.endsWith(".jar") ? ".exe" : "";
+    const exe = process.platform === "win32" && !extname(e.program) ? ".exe" : "";
     const file = join(home, "engines", `${name}-${e.version}`, `${e.program}${exe}`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, "");
