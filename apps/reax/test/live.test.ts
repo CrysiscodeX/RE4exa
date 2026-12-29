@@ -345,7 +345,7 @@ const localCell = async (env: Record<string, string>, task = "identify-hello-x86
   }
 };
 
-test("[+RX-1/bench-local-answer] the local model is told the output contract and every read operation (no write operation), can search a file, and is asked once to answer when reasoning runs out of tokens", async () => {
+test("[+RX-1/bench-local-answer] the local model is told the output contract and every read operation on a file (no other operation), can search a file, and is asked once to answer when reasoning runs out of tokens", async () => {
   const sys = join(out(), "system.txt");
   const { cell } = await localCell({ STUB_REASON_LIMIT: "once", STUB_SYSTEM_FILE: sys });
   assert.equal(cell.error, null);
@@ -355,7 +355,7 @@ test("[+RX-1/bench-local-answer] the local model is told the output contract and
   assert.match(prompt, /info string is exactly claims/);
   assert.match(prompt, /Do not use json as the info string/);
   for (const op of OPERATIONS)
-    assert.equal(prompt.includes(`${op.name}: ${op.summary}`), op.effect === "read", `${op.name} (${op.effect})`);
+    assert.equal(prompt.includes(`${op.name}: ${op.summary}`), readsFile(op), `${op.name} (${op.effect})`);
   assert.match(prompt, /search_file finds text inside a file/);
   const b = readFileSync(join(REAX, "fixtures", "bin", "hello-x86_64-linux-gnu.2.28-s"));
   const found = searchFile(b, "ld-linux");
@@ -386,6 +386,10 @@ test("[-RX-1/bench-local-answer] an answer that never comes is an error, not a g
   );
 });
 
+/** reax_op gives an operation a path and nothing else. */
+const readsFile = (o: (typeof OPERATIONS)[number]) =>
+  o.effect === "read" && !["rea.tools", "guide.read"].includes(o.name);
+
 test("the local model is offered no write operation: neither in reax_op's enum nor in its system prompt", () => {
   const writes = OPERATIONS.filter((o) => o.effect !== "read").map((o) => o.name);
   assert.ok(writes.includes("session.index"), "there is a write operation to leave out");
@@ -394,7 +398,7 @@ test("the local model is offered no write operation: neither in reax_op's enum n
   const ops = (reaxOp.function.parameters.properties as { operation: { enum: string[] } }).operation.enum;
   assert.deepEqual(
     ops,
-    OPERATIONS.filter((o) => o.effect === "read").map((o) => o.name),
+    OPERATIONS.filter(readsFile).map((o) => o.name),
   );
   assert.ok(SYSTEM_PROMPT.includes("\n  - search.symbols: "), "the listing format checked below");
   for (const w of writes) {

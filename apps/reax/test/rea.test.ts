@@ -39,6 +39,30 @@ test("rea.tools finds a tool by words, gives one tool's arguments, and pages", a
   const one = await data("rea.tools", { name: "inspect_sqlite_database" });
   assert.deepEqual(one.input.required, ["path"]);
   assert.deepEqual((await data("rea.tools", { query: "zzqqxx" })).items, []);
+  const text = async (args: object) => (await runOperation("rea.tools", args, ctx)).text;
+  assert.match(await text({ name: "inspect_sqlite_database" }), /\narguments: \{.*"path"/);
+  assert.match(await text({ limit: 5 }), /^\d+ tools; these are 1 to 5; next offset 5\n/);
+  assert.match((await runOperation("rea.tools", { query: "zzqqxx" }, ctx)).limitations.join(), /try others/);
+});
+
+test("rea.tools finds the tools for the words people use, and those that reax's own texts name", async () => {
+  for (const [query, tool] of [
+    ["decompiling", "procedure_pseudo_code"],
+    ["call graphs", "get_call_graph"],
+    ["WebAssembly", "inspect_wasm_artifact"],
+    [".NET", "inspect_managed_artifact"],
+    ["Android", "inspect_android_package"],
+    ["Electron", "inspect_electron_page"],
+    ["SQLite", "inspect_sqlite_database"],
+    ["firmware", "extract_firmware"],
+  ]) {
+    const { items } = await data("rea.tools", { query, limit: 300 });
+    const names = (items as { name: string }[]).map((i) => i.name);
+    assert.ok(names.includes(tool!), `${query}: ${names.slice(0, 8)}`);
+  }
+  const some = await runOperation("rea.tools", { query: "sqlite zzqqxx" }, ctx);
+  assert.match(some.limitations.join(), /at least one/);
+  assert.equal(some.coverage, "partial");
 });
 
 test("rea.call runs a tool on a workspace file and says that the answer is rea's", async () => {
@@ -73,13 +97,41 @@ test("rea.call refuses an unknown tool, a path outside the workspace and argumen
   await fails({ tool: "inspect_sqlite_database", arguments: { path: "none.db" } }, "rea_failed");
 });
 
+/** rea's tool as it describes itself. */
+const live = async (name: string) => (await reaSession(workspace, home).tools).find((t) => t.name === name)!;
+const none = { name: "some_tool", inputSchema: {} };
+const outside = (args: object) =>
+  assert.rejects(runOperation("rea.call", args, ctx), (e) => isCoreError(e, "path_outside_workspace"));
+
+test("a path inside another argument is held to the workspace too, and nothing is written into .git", async () => {
+  const secret = join(root, "home");
+  const tool = "export_environment_bundle";
+  await outside({ tool, arguments: { source: { kind: "evidence-file", path: secret } } });
+  await outside({ tool, arguments: { package_tarball: secret } });
+  await outside({ tool: "measure_build_task", arguments: { bundle: secret } });
+  await outside({ tool: "trace_web_source_location", arguments: { source_map: { path: secret } } });
+  await outside({ tool: "trace_dylib_resolution", arguments: { roots: [secret] } });
+  const inside = { source: { kind: "evidence-file", path: "e.json" } };
+  assert.deepEqual(reaArguments(workspace, home, await live(tool), inside), {
+    source: { kind: "evidence-file", path: join(workspace, "e.json") },
+  });
+  await outside({ tool: "reset_investigation", arguments: { save_path: ".git/HEAD" } });
+  await outside({ tool: "extract_artifact", arguments: { output_root: ".git/hooks" } });
+  await outside({ tool: "export_evidence_bundle", arguments: { path: ".git/hooks/pre-commit" } });
+  // a path inside a firmware image is none of this machine, and a program to start is rarely in the workspace
+  const image = { view: { file_path: "/etc/passwd" } };
+  assert.deepEqual(reaArguments(workspace, home, await live("inspect_uefi_firmware"), image), image);
+  const program = { executable: process.execPath };
+  assert.deepEqual(reaArguments(workspace, home, await live("start_gdb_session"), program), program);
+});
+
 test("path arguments become absolute, in lists too; the others pass unchanged", () => {
   const given = { path: "t.db", candidate_paths: ["t.db"], device_path: "/sdcard/x", max_paths: 3 };
   const abs = join(workspace, "t.db");
-  assert.deepEqual(reaArguments(workspace, home, given), { ...given, path: abs, candidate_paths: [abs] });
+  assert.deepEqual(reaArguments(workspace, home, none, given), { ...given, path: abs, candidate_paths: [abs] });
   // a name reax has never seen is checked like the others
   assert.throws(
-    () => reaArguments(workspace, home, { some_new_path: join(root, "..") }),
+    () => reaArguments(workspace, home, none, { some_new_path: join(root, "..") }),
     (e) => isCoreError(e, "path_outside_workspace"),
   );
 });
@@ -115,7 +167,7 @@ for (const [name, e] of Object.entries(ENGINES))
   }, async () => {
     await assert.rejects(
       installEngine(home, name, async () => new Uint8Array([1, 2, 3])),
-      (x) => isCoreError(x, "engine_failed") && /nothing was installed/.test(String(x.detail?.why)),
+      (x) => isCoreError(x, "engine_install_failed") && /not the recorded file/.test(String(x.detail?.why)),
     );
     assert.equal(engineProgram(home, name), null);
     assert.ok(!readdirSync(home).includes("engines"));
@@ -140,5 +192,9 @@ test("engine install names the engines it knows", async () => {
 
 test("guide.read gives leanrea's guide and rea's", async () => {
   assert.match((await data("guide.read", {})).text, /^---\r?\nname: leanrea/);
-  assert.match((await data("guide.read", { guide: "rea" })).text, /rea/i);
+  assert.match((await data("guide.read", { guide: "rea" })).text, /references\/native-and-artifacts\.md/);
+  const reference = "references/native-and-artifacts.md";
+  assert.match((await data("guide.read", { guide: "rea", reference })).text, /^# /m);
+  for (const args of [{ reference }, { guide: "rea", reference: "../SKILL.md" }])
+    await assert.rejects(runOperation("guide.read", args, ctx), (e) => isCoreError(e, "bad_request"));
 });

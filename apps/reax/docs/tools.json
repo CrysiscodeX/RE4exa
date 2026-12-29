@@ -779,7 +779,7 @@
      },
      "arguments": {
       "type": "object",
-      "description": "Its arguments; paths are relative to the workspace"
+      "description": "Its arguments; files and folders are relative to the workspace, and must be inside it"
      },
      "open": {
       "type": "string",
@@ -801,7 +801,7 @@
   },
   {
    "name": "guide_read",
-   "description": "How to approach a target: leanrea (the fastest plain shell command for each kind of file, and the traps) or rea (how to work with rea's tools).",
+   "description": "How to approach a target: leanrea (the fastest plain shell command for each kind of file, and the traps) or rea (how to work with rea's tools; its reference files by name).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -812,6 +812,11 @@
        "rea"
       ],
       "default": "leanrea"
+     },
+     "reference": {
+      "type": "string",
+      "maxLength": 100,
+      "description": "A file that rea's guide links to in references/"
      }
     },
     "additionalProperties": false

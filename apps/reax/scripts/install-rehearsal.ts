@@ -168,6 +168,19 @@ function rehearse(tmp: string, given: string | undefined): string {
     assert.equal(results[op], run([...source, ...argv], project, env), `reax op ${op}, installed and from source`);
   }
 
+  assert.equal(
+    run([...installed, "op", "guide.read"], project, env),
+    run([...source, "op", "guide.read"], project, env),
+    "reax op guide.read, installed and from source",
+  );
+  // rea is too large to install here: the installed reax uses the repository's
+  const rea = join(REAX, "..", "..", "node_modules", "rea-agents");
+  const withRea = existsSync(rea);
+  if (withRea) {
+    const found = run([...installed, "op", "rea.tools", "query=sqlite database"], project, { ...env, REAX_REA: rea });
+    assert.match(found, /inspect_sqlite_database/, "reax op rea.tools");
+  }
+
   // Linux's sandbox helper is not JavaScript, so the build does not put it in dist/
   const probe = 'import { helperPath } from "reax/sandbox/linux"; process.stdout.write(String(helperPath()));';
   const helper = run([process.execPath, "--input-type=module", "-e", probe], project, env);
@@ -185,7 +198,7 @@ function rehearse(tmp: string, given: string | undefined): string {
   const { operation, coverage, limitations, data } = JSON.parse(results["inventory.native"]!) as typeof mcp.body;
   assert.deepEqual(mcp.body, { operation, coverage, limitations, data }, "tools/call and reax op");
 
-  return `installed reax ${version} (${files.length} files) works: --version, --llms, op identify.file, op inventory.native, mcp with ${mcp.tools.length} tools`;
+  return `installed reax ${version} (${files.length} files) works: --version, --llms, op identify.file, op inventory.native, op guide.read, ${withRea ? "op rea.tools" : "(rea is not here: op rea.tools not run)"}, mcp with ${mcp.tools.length} tools`;
 }
 
 if (import.meta.main) {

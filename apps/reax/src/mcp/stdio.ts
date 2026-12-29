@@ -1,7 +1,8 @@
 // `reax mcp`: the MCP server on stdin and stdout, one JSON-RPC message per line. Only tool calls
 // are queued, and they run one at a time in order; every other message is answered as it is read.
 // SIGINT and SIGTERM have no handler here: an operation is mostly synchronous, so a handler would
-// wait for it, while the default action ends the process at once.
+// wait for it, while the default action ends the process at once. (A call to rea is waited for and can take
+// long: src/bridge/rea.ts handles signals while one runs.)
 import { isUtf8 } from "node:buffer";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -11,6 +12,8 @@ import { createServer, ERR, type Reply, rpcError, type ServerOptions, type ToolC
 
 /** The longest line, in bytes. A longer one is dropped as it arrives. */
 export const LINE_MAX = 1024 * 1024;
+/** Calls still unanswered this long after stdin ended are cancelled: a client that is gone cannot do it. */
+export const DRAIN_MS = 30_000;
 /** The most messages in one JSON-RPC batch. */
 export const BATCH_MAX = 32;
 /** The most tool calls that wait behind the running message; past it, stdin is not read. */
@@ -19,6 +22,8 @@ export const WAITING_MAX = 64;
 export interface StdioOptions extends ServerOptions {
   input: Readable;
   output: Writable;
+  /** Test seam: DRAIN_MS. */
+  drainMs?: number;
 }
 
 interface Task {
@@ -184,6 +189,9 @@ export function serveStdio(o: StdioOptions): Promise<void> {
 
     function end(): void {
       ended = true;
+      setTimeout(() => {
+        for (const t of live) t.abort.abort();
+      }, o.drainMs ?? DRAIN_MS).unref();
       pump();
     }
 

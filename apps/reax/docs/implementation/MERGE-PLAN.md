@@ -23,8 +23,9 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 Through `reax op`, on files whose content was known: a SQLite database, a .NET library, a zip archive
 (listed and unpacked), an Electron app (version, message channel and web address found), and a stripped C
 program (its functions listed, one decompiled; the code has the source's length check, loop and
-remainder). Not tried yet: the Mac and Windows, an Android app, firmware, network captures, a running
-program.
+remainder). CI runs the bridge's tests, and since the review installs both engines, decompiles one program and reads
+one WebAssembly file, on Linux, Windows and the Mac. Not tried yet: an Android app, firmware, network captures, a
+running program.
 
 ## What this does not say
 
@@ -32,8 +33,13 @@ program.
   only when a test in CI shows it.
 - reax does not check rea's answers. `rea.call` says so in every result and reports `partial`.
 - `rea.call` can run programs and reach devices or the network when the tool does. It runs outside reax's
-  sandbox. File arguments must be inside the workspace or in the folder where rea unpacked something;
-  the program to start (`executable_path`) and paths on a device or inside an app are passed on unchecked.
+  sandbox. File arguments, also those inside other arguments, must be inside the workspace or in the folder where rea
+  unpacked something, and rea may not write into `.git`. Passed on unchecked: a program to start (`executable`,
+  `executable_path`), `expected_server_path`, `inferior_tty`, and paths on a device or inside an app.
+- Calls to rea run one after the other per workspace. At most four rea processes are kept, about 200 MB each; the
+  one unused for longest is ended, and its opened target with it.
+- When reax is killed outright (SIGKILL), rea and a program it started can go on for up to 30 seconds. After every other
+  end they stop at once, or 30 seconds after the client has gone.
 - Only a few of the 288 tools were tried. Many need a Mac, a device or an engine that is not installed.
 - rea answers with a summary when an answer is over 32 KiB, and names the next call for the rest. That works in one
   `reax mcp` session; `reax op` asks for the whole answer instead.

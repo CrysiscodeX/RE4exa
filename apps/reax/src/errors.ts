@@ -9,6 +9,7 @@ declare module "@re4exa/core/errors" {
     result_too_large: true;
     sandbox_unavailable: true;
     engine_unavailable: true;
+    engine_install_failed: true;
     engine_failed: true;
     rea_failed: true;
     engine_timeout: true;
@@ -66,12 +67,17 @@ export const REAX_FAILURE_MODES = defineFailureModes({
   engine_unavailable: {
     retryable: false,
     message: "The engine this work needs is not installed, or its version is too old",
-    fix: "Install it with the line in detail.remediation (reax never installs anything itself), or point reax at it (for LLVM, REAX_LLVM_BIN)",
+    fix: "Install it with the line in detail.remediation if there is one, or point reax at an installed one (for LLVM, REAX_LLVM_BIN; for rea, REAX_REA)",
   },
   rea_failed: {
     retryable: false,
     message: "The tool ran and answered that it could not do this",
-    fix: "Read detail.why, the tool's own words (untrusted): it names a missing engine, a kind of file it does not read, or a wrong argument. rea.tools with name shows the tool's arguments, and with query finds another one",
+    fix: "Read detail.why, the tool's own words (untrusted): it names a missing engine, a kind of file it does not read, or a wrong argument. For a missing decompiler run `reax engine install kuna`, for WebAssembly tools `reax engine install wabt`. rea.tools with name shows the tool's arguments, and with query finds another one",
+  },
+  engine_install_failed: {
+    retryable: true,
+    message: "The engine was not installed",
+    fix: "Read detail.why; nothing was changed. `reax engine install <name>` tries again",
   },
   engine_failed: {
     retryable: false,

@@ -24,8 +24,8 @@ import { type BenchConfig, DEFAULTS } from "./config.ts";
 import type { Backend, BackendContext, BackendResult } from "./types.ts";
 
 /** The operations the local model may run: read-only ones only (session.index writes the reax home,
- * and a benchmark run must not). */
-export const BENCH_OPERATIONS = OPERATIONS.filter((o) => o.effect === "read");
+ * and a benchmark run must not), and of these the ones that read a file: reax_op passes a path. */
+export const BENCH_OPERATIONS = OPERATIONS.filter((o) => o.effect === "read" && "path" in (o.input.properties ?? {}));
 /** The reax home bench runs use: a path under the temp directory that nothing creates. */
 export const BENCH_HOME = join(tmpdir(), `reax-bench-home-${process.pid}-${randomBytes(6).toString("hex")}`);
 

@@ -1,11 +1,12 @@
 // The bridge to rea (npm package rea-agents, MIT, © 2026 morluto). rea runs as its own process and is
 // spoken to over MCP on its stdin and stdout, so reax holds none of its code and every rea tool is
 // reachable through two operations: rea.tools (find one, read its arguments) and rea.call (run it).
-// One rea process per workspace is kept for the life of this process, because many rea tools work on
-// the target an earlier call opened.
+// One rea process per workspace is kept, because many rea tools work on the target an earlier call
+// opened; past MAX_SESSIONS the one unused for longest is ended.
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { CoreError } from "@re4exa/core/errors";
 import { resolveInWorkspace } from "@re4exa/core/mcp/paths";
 import { spawnProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
@@ -13,20 +14,34 @@ import "../errors.ts";
 import { reaxHome } from "../pm/db.ts";
 import { engineEnv } from "./engines.ts";
 
+interface Schema {
+  properties?: Record<string, Schema>;
+  required?: string[];
+  items?: Schema;
+  pattern?: string;
+  anyOf?: Schema[];
+  oneOf?: Schema[];
+  allOf?: Schema[];
+}
+
 export interface ReaTool {
   name: string;
   description: string;
-  inputSchema: { properties?: Record<string, unknown>; required?: string[] };
+  inputSchema: Schema;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
 }
 
 const PACKAGE = join("node_modules", "rea-agents");
 const START_MS = 30_000;
 export const CALL_MS = 120_000;
+/** After a call that was stopped, rea must answer a ping within this time, or it is ended. */
+const ALIVE_MS = 5000;
+/** rea processes kept at a time; each holds about 200 MB. */
+const MAX_SESSIONS = 4;
 /** A line of rea's answer longer than this ends the connection: nothing it sends is meant to be so long. */
 const MAX_LINE = 256 * 1024 * 1024;
 const REMEDIATION =
-  "Run `npm install` in the reax checkout (rea-agents is an optional dependency), or set REAX_REA to the folder of an installed rea-agents package";
+  "Run `npm install` in the reax checkout (rea-agents is an optional dependency), or set REAX_REA to the folder of an installed rea-agents package. npm leaves it out without saying so when Node is not 24.22.1 or newer in the 24 line, or 26.12.1 or newer";
 
 const unavailable = (reason: string) =>
   new CoreError("engine_unavailable", { engine: "rea", reason, remediation: REMEDIATION });
@@ -34,7 +49,7 @@ const unavailable = (reason: string) =>
 /** The folder of the installed rea-agents package: REAX_REA, or the nearest node_modules above this file. */
 export function reaPackage(env = process.env): { dir: string; version: string; script: string } {
   let dir: string | undefined;
-  if (env.REAX_REA) dir = env.REAX_REA;
+  if (env.REAX_REA) dir = resolve(env.REAX_REA);
   else
     for (let d = import.meta.dirname; ; d = dirname(d)) {
       if (existsSync(join(d, PACKAGE, "package.json"))) {
@@ -77,10 +92,23 @@ interface Pending {
   fail(e: Error): void;
 }
 
+/** Sessions with a call running. A signal that ends reax must reach rea too: left alone, rea and a program it
+ * started go on for up to 30 seconds. */
+const waiting = new Set<ReaSession>();
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+function onSignal(signal: NodeJS.Signals): void {
+  closeReaSessions(); // ends the calls, and with the last one this handler
+  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+}
+
 export class ReaSession {
   readonly version: string;
   readonly tools: Promise<ReaTool[]>;
   dead = false;
+  /** Operations that use this session now, the ones waiting for their turn included. */
+  users = 0;
+  /** The engines installed when rea was started: it looks for them once. */
+  readonly engines: string;
   #child: ReturnType<typeof spawnProcess>;
   #pending = new Map<number, Pending>();
   #next = 0;
@@ -88,10 +116,12 @@ export class ReaSession {
   #held = 0;
   #stderr = "";
   #turn: Promise<unknown> = Promise.resolve();
+  #checking: Promise<void> | undefined;
 
   constructor(workspace: string, home: string) {
     const pkg = reaPackage();
     this.version = pkg.version;
+    this.engines = JSON.stringify(engineEnv(home));
     mkdirSync(join(home, "rea", "tmp"), { recursive: true, mode: 0o700 });
     this.#child = spawnProcess({
       program: process.execPath,
@@ -109,18 +139,26 @@ export class ReaSession {
     });
     stdin!.on("error", () => {}); // a closed rea is reported by its exit
     this.#child.on("error", (e: Error) => this.#end(e.message));
-    this.#child.on("close", (code: number | null, signal: string | null) =>
-      this.#end(`rea ended (${signal ?? `exit ${code}`})`),
-    );
+    const ended = (code: number | null, signal: string | null) => this.#end(`rea ended (${signal ?? `exit ${code}`})`);
+    this.#child.on("close", ended);
+    // "close" waits for every program that holds rea's output; give the last output a moment, no more
+    this.#child.on("exit", (code: number | null, signal: string | null) => {
+      if (!this.dead) setTimeout(ended, 500, code, signal);
+    });
     this.#hold(false);
     this.tools = this.#start();
-    this.tools.catch(() => {}); // each caller awaits it and gets the error
+    // each caller awaits it and gets the error; the next call starts a new rea
+    this.tools.catch(() => this.close("SIGKILL"));
   }
 
   /** While a call runs, rea keeps this process alive; between calls it must not. */
   #hold(on: boolean): void {
     const streams = [this.#child.stdin, this.#child.stdout, this.#child.stderr] as unknown as Socket[];
     for (const h of [this.#child, ...streams]) on ? h.ref?.() : h.unref?.();
+    if (on) {
+      if (waiting.size === 0) for (const s of SIGNALS) process.on(s, onSignal);
+      waiting.add(this);
+    } else if (waiting.delete(this) && waiting.size === 0) for (const s of SIGNALS) process.off(s, onSignal);
   }
 
   #end(why: string): void {
@@ -131,10 +169,31 @@ export class ReaSession {
     for (const p of [...this.#pending.values()]) p.fail(e);
   }
 
-  close(): void {
+  close(signal: NodeJS.Signals = "SIGTERM"): void {
     this.#end("the connection was closed");
     this.#child.stdin?.end();
-    this.#child.kill();
+    this.#child.kill(signal);
+  }
+
+  /** Whether rea still answers. One that is stuck reads no cancellation, and every later call would wait for it. */
+  #check(): Promise<void> {
+    const id = ++this.#next;
+    return new Promise<void>((resolve) => {
+      const settle = () => {
+        clearTimeout(timer);
+        this.#pending.delete(id);
+        if (this.#pending.size === 0) this.#hold(false);
+        this.#checking = undefined;
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.#end("rea stopped answering and was ended"); // settles this ping too
+        this.#child.kill("SIGKILL");
+      }, ALIVE_MS);
+      this.#pending.set(id, { ok: settle, fail: settle });
+      this.#hold(true);
+      this.#send({ id, method: "ping" });
+    });
   }
 
   #read(s: string): void {
@@ -178,10 +237,20 @@ export class ReaSession {
 
   /** Run `work` after the work before it has ended. rea has one opened target, so opening a file and
    * asking about it must not be mixed with another call's. */
-  inTurn<T>(work: () => Promise<T>): Promise<T> {
-    const mine = this.#turn.then(work);
-    this.#turn = mine.catch(() => {});
-    return mine;
+  inTurn<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const mine = this.#turn.then(() => {
+      signal?.throwIfAborted();
+      return work();
+    });
+    const after = () => this.#checking;
+    this.#turn = mine.then(after, after);
+    if (!signal) return mine;
+    // a call cancelled while it waits is answered now, not when its turn comes
+    return new Promise<T>((resolve, reject) => {
+      const stop = () => reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      mine.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+    });
   }
 
   request(method: string, params: object, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
@@ -199,6 +268,7 @@ export class ReaSession {
       const stop = (e: unknown) => {
         this.#send({ method: "notifications/cancelled", params: { requestId: id } });
         done(() => reject(e));
+        if (!this.dead) this.#checking ??= this.#check();
       };
       const onAbort = () => stop(signal!.reason);
       const timer = setTimeout(
@@ -241,31 +311,64 @@ export function reaSession(workspace: string, home?: string): ReaSession {
   const h = reaxHome(home);
   const key = `${workspace}\0${h}`;
   let s = sessions.get(key);
+  sessions.delete(key); // set again below: the map is in the order of last use
+  if (s && s.users === 0 && s.engines !== JSON.stringify(engineEnv(h))) s.close(); // an engine was installed since
   if (!s || s.dead) {
+    for (const [k, old] of sessions) {
+      if (!old.dead && (old.users > 0 || sessions.size < MAX_SESSIONS)) continue;
+      if (!old.dead) old.close();
+      sessions.delete(k);
+    }
     s = new ReaSession(workspace, h);
-    sessions.set(key, s);
   }
+  sessions.set(key, s);
   return s;
 }
 
+/** Use this workspace's rea; it is not ended for another workspace meanwhile. */
+export async function withRea<T>(
+  workspace: string,
+  home: string | undefined,
+  work: (s: ReaSession) => Promise<T>,
+): Promise<T> {
+  const s = reaSession(workspace, home);
+  s.users++;
+  try {
+    return await work(s);
+  } finally {
+    s.users--;
+  }
+}
+
+/** The same, one after the other; when rea has ended by the time a call's turn comes, a new one takes it. */
+export function reaTurn<T>(
+  workspace: string,
+  home: string | undefined,
+  signal: AbortSignal | undefined,
+  work: (s: ReaSession) => Promise<T>,
+): Promise<T> {
+  return withRea(workspace, home, (s) =>
+    s.inTurn(() => (s.dead ? reaTurn(workspace, home, signal, work) : work(s)), signal),
+  );
+}
+
 export function closeReaSessions(): void {
-  for (const s of sessions.values()) s.close();
+  for (const s of new Set([...waiting, ...sessions.values()])) s.close();
   sessions.clear();
 }
 
-/** Arguments of rea's tools named like a path are files or folders on this machine: rea takes them
- * absolute, reax takes them relative to the workspace too, and refuses the ones outside it. These are
- * the exceptions, passed on as they are: a path on a phone or a build computer, inside an application or
- * a JEB project, the name of an archive's root, and a browser or program, which is rarely inside the
- * workspace. */
+/** rea marks an argument that must be an absolute path on this machine with this pattern, at any depth. */
+const ABSOLUTE = String.raw`^(?:[\x2f\\]|[A-Za-z]:[\x2f\\])[^\x00]*$`;
+/** An argument of the tool itself that is named like this is one too, except for these: a path on a phone or a build
+ * computer, inside an application or a JEB project, and the name of an archive's root. */
 const PATH_ARG = /(^|_)(paths?|directory|roots?)$/;
-const NOT_HERE = new Set(
-  "device_path state_paths source_paths roots root unit_path parent_unit_path executable_path expected_server_path".split(
-    " ",
-  ),
-);
+const NOT_HERE = new Set("device_path state_paths source_paths root unit_path parent_unit_path".split(" "));
+/** Programs to start, and a terminal: rarely inside the workspace, so an absolute one is passed on as it is. */
+const PROGRAM = new Set("executable executable_path expected_server_path inferior_tty".split(" "));
+/** Where rea writes: never into .git, whose hooks run later as the user. */
+const WRITES = /^(output|save|snapshot)_/;
 
-export function reaPath(workspace: string, home: string, p: string): string {
+export function reaPath(workspace: string, home: string, p: string, write = false): string {
   // what rea itself extracted is in its temporary folder, and may be opened next
   const own = join(home, "rea", "tmp");
   if (isAbsolute(p) && existsSync(own) && existsSync(p)) {
@@ -275,14 +378,52 @@ export function reaPath(workspace: string, home: string, p: string): string {
       // not there: the workspace's rule decides
     }
   }
-  return resolveInWorkspace(workspace, p, { mustExist: false }).abs;
+  return resolveInWorkspace(workspace, p, write ? { write } : { mustExist: false }).abs;
 }
 
-export function reaArguments(workspace: string, home: string, args: Record<string, unknown>): Record<string, unknown> {
-  const fix = (v: unknown): unknown =>
-    typeof v === "string" ? reaPath(workspace, home, v) : Array.isArray(v) ? v.map(fix) : v;
+/** The arguments with every path on this machine made absolute. rea takes them absolute, reax takes them
+ * relative to the workspace too, and refuses the ones outside it. */
+export function reaArguments(
+  workspace: string,
+  home: string,
+  tool: Pick<ReaTool, "name" | "inputSchema">,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const flat = (s: Schema): Schema[] => [s, ...[s.anyOf, s.oneOf, s.allOf].flatMap((x) => x ?? []).flatMap(flat)];
+  const fix = (v: unknown, schemas: Schema[], key: string, top: boolean): unknown => {
+    const all = schemas.flatMap(flat);
+    if (typeof v === "string") {
+      const marked = all.some((s) => s.pattern === ABSOLUTE);
+      if (!marked && !(top && PATH_ARG.test(key) && !NOT_HERE.has(key))) return v;
+      if (PROGRAM.has(key) && isAbsolute(v)) return v;
+      const write = top && (WRITES.test(key) || (/^(path|directory)$/.test(key) && tool.name.startsWith("export_")));
+      return reaPath(workspace, home, v, write);
+    }
+    if (Array.isArray(v))
+      return v.map((x) =>
+        fix(
+          x,
+          all.flatMap((s) => s.items ?? []),
+          key,
+          top,
+        ),
+      );
+    if (typeof v !== "object" || v === null) return v;
+    return Object.fromEntries(
+      Object.entries(v).map(([k, x]) => [
+        k,
+        fix(
+          x,
+          all.flatMap((s) => (s.properties && Object.hasOwn(s.properties, k) ? s.properties[k]! : [])),
+          k,
+          false,
+        ),
+      ]),
+    );
+  };
+  const of = tool.inputSchema.properties ?? {};
   return Object.fromEntries(
-    Object.entries(args).map(([k, v]) => [k, PATH_ARG.test(k) && !NOT_HERE.has(k) ? fix(v) : v]),
+    Object.entries(args).map(([k, v]) => [k, fix(v, Object.hasOwn(of, k) ? [of[k]!] : [], k, true)]),
   );
 }
 
@@ -290,7 +431,7 @@ export function reaArguments(workspace: string, home: string, args: Record<strin
 export function saveAnswer(home: string, name: string, text: string): string {
   const dir = join(home, "rea", "results");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${name}-${Date.now()}-${process.pid}.json`);
+  const file = join(dir, `${name}-${Date.now()}-${randomBytes(4).toString("hex")}.json`);
   writeFileSync(file, text, { mode: 0o600, flag: "wx" });
   return file;
 }

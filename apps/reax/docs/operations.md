@@ -595,7 +595,7 @@ Effect: exec. Cost: deep. Output from the target is untrusted (inside the untrus
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `tool` | string (≤ 100 chars) | yes |  | The tool's name, from rea.tools |
-| `arguments` | object | no |  | Its arguments; paths are relative to the workspace |
+| `arguments` | object | no |  | Its arguments; files and folders are relative to the workspace, and must be inside it |
 | `open` | string (≤ 4096 chars) | no |  | File to open first (it stays open; name it again when several calls run at once) |
 | `timeout_ms` | integer (≥ 1000, ≤ 1800000) | no | `120000` |  |
 
@@ -615,13 +615,14 @@ Result includes:
 
 ### `guide.read`
 
-How to approach a target: leanrea (the fastest plain shell command for each kind of file, and the traps) or rea (how to work with rea's tools).
+How to approach a target: leanrea (the fastest plain shell command for each kind of file, and the traps) or rea (how to work with rea's tools; its reference files by name).
 
 Effect: read. Cost: cheap. Output from the target is not target text. Platforms: linux, darwin, win32.
 
 | Argument | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `guide` | "leanrea" \| "rea" | no | `"leanrea"` |  |
+| `reference` | string (≤ 100 chars) | no |  | A file that rea's guide links to in references/ |
 
 Example: leanrea's guide.
 

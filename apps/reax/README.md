@@ -1,8 +1,8 @@
 # reax
 
 reax reads programs and other binary files for reverse engineering, from the command line or as an MCP
-server for Claude Code. It is a clean-room replacement for rea and leanrea, in development. Today it
-reports, without running the file:
+server for Claude Code. It is in development, and brings rea and leanrea together with readers of its
+own. Those readers report, without running the file:
 
 - what a file is, and its strings, bytes and entropy;
 - for ELF, PE, Mach-O and WebAssembly: architectures, linked libraries, exports, imports, symbols,
@@ -10,7 +10,8 @@ reports, without running the file:
 - what is particular to a format: Mach-O load commands and code signatures, PE mitigations and
   resources, ELF notes, Go and Rust build information, GGUF and safetensors model headers.
 
-Every result says whether it is complete or partial. reax does not disassemble, decompile or debug.
+Every result says whether it is complete or partial. reax's own readers do not disassemble, decompile or
+debug; for that it runs rea (see "Tools from other projects").
 [`docs/operations.md`](docs/operations.md) lists every operation.
 
 **Start here:** [`docs/FIRST-RUN-MAC.md`](docs/FIRST-RUN-MAC.md) goes from nothing to Claude Code
@@ -122,6 +123,8 @@ results private. Mac and Windows results are reported separately. The rules are 
 reax can use all of [rea](https://github.com/morluto/rea)'s tools (MIT; installed by `npm install` as an optional
 dependency, run as its own process), the [Kuna](https://github.com/Noelo-Lab/kuna) decompiler (Apache-2.0) and
 [leanrea](https://github.com/aicodeking/leanrea)'s guide (MIT).
+rea needs Node 24.22.1 or newer in the 24 line, or 26.12.1 or newer: on another version npm leaves it out without
+saying so, and the rest of reax works.
 
 ```sh
 reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256

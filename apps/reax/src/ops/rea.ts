@@ -1,25 +1,49 @@
 // rea's tools as reax operations (src/bridge/rea.ts). Two operations instead of one per tool: the full
-// list of rea's tools with their schemas takes megabytes, which no client can hold.
+// list of rea's tools with their schemas takes about 480 KB, 20 times the limit of reax's own list.
 import { CoreError } from "@re4exa/core/errors";
-import { CALL_MS, type ReaTool, reaArguments, reaPath, reaSession, saveAnswer } from "../bridge/rea.ts";
+import { CALL_MS, type ReaTool, reaArguments, reaPath, reaTurn, saveAnswer, withRea } from "../bridge/rea.ts";
 import { PLATFORMS as ALL } from "../ledger/schema.ts";
 import { reaxHome } from "../pm/db.ts";
 import type { Operation, OpResult } from "./types.ts";
 
-/** An answer longer than this is written to a file and its start returned. */
-const MAX_ANSWER = 512 * 1024;
+/** An answer of more bytes than this is written to a file and its start returned. The daemon's results may
+ * take 512 KiB, with what reax adds. */
+const MAX_ANSWER = 384 * 1024;
 const HEAD = 16 * 1024;
 const FIRST = 160;
 
+/** rea's own hint: only `readOnlyHint` promises that a tool starts and writes nothing. */
 const kind = (t: ReaTool) =>
-  t.annotations?.readOnlyHint ? "read" : t.annotations?.destructiveHint ? "may change or run things" : "analyse";
+  t.annotations?.readOnlyHint
+    ? "read"
+    : t.annotations?.destructiveHint
+      ? "may change or delete things"
+      : "may write files, start programs or reach a device";
 
-/** Every word must occur in the name or description; the name counts first. */
-export function findTools(tools: readonly ReaTool[], query: string): ReaTool[] {
+const EMPTY_WORDS = new Set("a an and any for from in of on or the to tool tools with".split(" "));
+/** What people ask for, in rea's words. */
+const REA_WORD: Record<string, string> = {
+  net: "managed",
+  dotnet: "managed",
+  webassembly: "wasm",
+  running: "runtime",
+  ios: "apple",
+};
+
+/** The start of a word that its other forms share: decompile, decompiling and decompiler give decompil. */
+const stem = (w: string) => {
+  const one = w.length > 3 ? w.replace(/s$/, "") : w;
+  const s = one.replace(/(ation|ion|ing|er|ed|e|y)$/, "");
+  return s.length >= 5 ? s : one;
+};
+
+/** The tools that hold every word in the name or description, or with `any` at least one; the name counts first. */
+export function findTools(tools: readonly ReaTool[], query: string, any = false): ReaTool[] {
   const words = query
     .toLowerCase()
-    .split(/[\s_.,-]+/)
-    .filter(Boolean);
+    .split(/[^a-z0-9+#]+/)
+    .filter((w) => w && !EMPTY_WORDS.has(w))
+    .map((w) => (Object.hasOwn(REA_WORD, w) ? REA_WORD[w]! : stem(w)));
   const score = (t: ReaTool) => {
     const name = t.name.toLowerCase();
     const text = t.description.toLowerCase();
@@ -27,9 +51,9 @@ export function findTools(tools: readonly ReaTool[], query: string): ReaTool[] {
     for (const w of words) {
       if (name.includes(w)) s += 10;
       else if (text.includes(w)) s += 1;
-      else return 0;
+      else if (!any) return 0;
     }
-    return s + 1;
+    return any ? s : s + 1;
   };
   return tools
     .map((t) => ({ t, s: score(t) }))
@@ -73,15 +97,28 @@ export const reaTools: Operation = {
   ],
   covers: [],
   async run(ctx, args): Promise<OpResult> {
-    const s = reaSession(ctx.workspace, ctx.home);
-    const tools = await s.tools;
+    const { tools, version } = await withRea(ctx.workspace, ctx.home, async (s) => ({
+      tools: await s.tools,
+      version: s.version,
+    }));
     if (args.name !== undefined) {
       const t = tools.find((x) => x.name === args.name);
-      if (!t) throw noTool(tools, String(args.name));
+      if (!t) throw noTool(tools, String(args.name), "name");
       const data = { name: t.name, kind: kind(t), description: t.description, input: t.inputSchema };
-      return { data, text: `${t.name}: ${t.description}`, coverage: "complete", limitations: [] };
+      const text = `${t.name}: ${t.description}\narguments: ${JSON.stringify(t.inputSchema)}`;
+      return { data, text, coverage: "complete", limitations: [] };
     }
-    const hits = findTools(tools, String(args.query ?? ""));
+    const query = String(args.query ?? "");
+    let hits = findTools(tools, query);
+    const limitations: string[] = [];
+    if (!hits.length) {
+      hits = findTools(tools, query, true);
+      limitations.push(
+        hits.length
+          ? "no tool has all of these words: these have at least one of them"
+          : "no tool has any of these words: try others, such as decompile, disassembly, android, managed, wasm, firmware, runtime",
+      );
+    }
     const offset = args.offset as number;
     const items = hits
       .slice(offset, offset + (args.limit as number))
@@ -89,21 +126,24 @@ export const reaTools: Operation = {
     const end = offset + items.length;
     return {
       data: {
-        engine: { id: "rea", version: s.version },
+        engine: { id: "rea", version },
         items,
         page: { offset, total: hits.length, next: end < hits.length ? end : null },
       },
-      text: items.map((i) => `${i.name}: ${i.summary}`).join("\n"),
-      coverage: "complete",
-      limitations: [],
+      text: [
+        `${hits.length} tools; these are ${items.length ? offset + 1 : 0} to ${end}${end < hits.length ? `; next offset ${end}` : ""}`,
+        ...items.map((i) => `${i.name}: ${i.summary}`),
+      ].join("\n"),
+      coverage: limitations.length ? "partial" : "complete",
+      limitations,
     };
   },
 };
 
-function noTool(tools: readonly ReaTool[], name: string): CoreError {
-  const near = findTools(tools, name.replaceAll("_", " ")).slice(0, 5);
+function noTool(tools: readonly ReaTool[], name: string, field: string): CoreError {
+  const near = findTools(tools, name, true).slice(0, 5);
   return new CoreError("bad_request", {
-    field: "tool",
+    field,
     why: `the name of a rea tool (find one with rea.tools)${near.length ? `; near: ${near.map((t) => t.name).join(", ")}` : ""}`,
   });
 }
@@ -125,6 +165,18 @@ function answer(r: ReaAnswer): unknown {
   }
 }
 
+/** What rea says of a call it could not do, in parts, so that a long message does not hide the rest. */
+function refusal(a: unknown): Record<string, string> {
+  const e = (a as { error?: { message?: unknown; remediation?: { action?: unknown }; details?: unknown } } | null)
+    ?.error;
+  if (typeof e?.message !== "string") return { why: (typeof a === "string" ? a : JSON.stringify(a)).slice(0, 4000) };
+  return {
+    why: e.message.slice(0, 2000),
+    ...(e.remediation?.action ? { action: String(e.remediation.action).slice(0, 2000) } : {}),
+    ...(e.details ? { details: JSON.stringify(e.details).slice(0, 2000) } : {}),
+  };
+}
+
 export const reaCall: Operation = {
   tool: "analyze",
   name: "rea.call",
@@ -134,7 +186,10 @@ export const reaCall: Operation = {
     type: "object",
     properties: {
       tool: { type: "string", maxLength: 100, description: "The tool's name, from rea.tools" },
-      arguments: { type: "object", description: "Its arguments; paths are relative to the workspace" },
+      arguments: {
+        type: "object",
+        description: "Its arguments; files and folders are relative to the workspace, and must be inside it",
+      },
       open: {
         type: "string",
         maxLength: 4096,
@@ -160,39 +215,33 @@ export const reaCall: Operation = {
   covers: [],
   async run(ctx, args): Promise<OpResult> {
     const home = reaxHome(ctx.home);
-    const s = reaSession(ctx.workspace, ctx.home);
-    const tools = await s.tools;
     const name = String(args.tool);
-    if (!tools.some((t) => t.name === name)) throw noTool(tools, name);
     const ms = args.timeout_ms as number;
-    const call = async (tool: string, given: Record<string, unknown>) => {
-      const r = (await s.request("tools/call", { name: tool, arguments: given }, ms, ctx.signal)) as ReaAnswer;
-      const a = answer(r);
-      if (r.isError)
-        throw new CoreError("rea_failed", {
-          engine: "rea",
-          tool,
-          why: (typeof a === "string" ? a : JSON.stringify(a)).slice(0, 4000),
-        });
-      return a;
-    };
-    const given = reaArguments(ctx.workspace, home, (args.arguments ?? {}) as Record<string, unknown>);
-    const target = args.open === undefined ? null : reaPath(ctx.workspace, home, String(args.open));
-    const a = await s.inTurn(async () => {
-      if (target) await call("open_binary", { path: target });
-      return call(name, given);
+    const { a, version } = await reaTurn(ctx.workspace, ctx.home, ctx.signal, async (s) => {
+      const tools = await s.tools;
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) throw noTool(tools, name, "tool");
+      const call = async (tool: string, given: Record<string, unknown>) => {
+        const r = (await s.request("tools/call", { name: tool, arguments: given }, ms, ctx.signal)) as ReaAnswer;
+        const a = answer(r);
+        if (r.isError) throw new CoreError("rea_failed", { engine: "rea", tool, ...refusal(a) });
+        return a;
+      };
+      const given = reaArguments(ctx.workspace, home, tool, (args.arguments ?? {}) as Record<string, unknown>);
+      if (args.open !== undefined) await call("open_binary", { path: reaPath(ctx.workspace, home, String(args.open)) });
+      return { a: await call(name, given), version: s.version };
     });
     const limitations = ["this is rea's answer: reax has not checked it; rea states its own limits inside it"];
     const text = JSON.stringify(a);
     let result = a;
-    if (text.length > MAX_ANSWER) {
+    if (Buffer.byteLength(text) > MAX_ANSWER) {
       const file = saveAnswer(home, name, text);
       result = { head: text.slice(0, HEAD), characters: text.length, file };
       limitations.push(`the answer is ${text.length} characters long: only its start is here, all of it is in ${file}`);
     }
     return {
-      data: { engine: { id: "rea", version: s.version }, tool: name, result },
-      text: (typeof a === "string" ? a : text).slice(0, 8000),
+      data: { engine: { id: "rea", version }, tool: name, result },
+      text: typeof a === "string" ? a : text,
       coverage: "partial",
       limitations,
     };

@@ -1134,13 +1134,19 @@ Decided by the Orchestrator, without asking the user; commit `06b3736`.
 - **Decided:** rea runs as its own process behind two operations, `rea.tools` and `rea.call`; leanrea's guide is
   copied; Kuna and WABT are downloaded on request. See [MERGE-PLAN.md](MERGE-PLAN.md).
 - **Why a bridge and not copied code:** all of rea is reachable at once, and an update of rea is a version number.
-- **Why two operations:** rea's own tool list takes megabytes; a client loads the list into every conversation.
+- **Why two operations:** rea's own tool list (288 tools) takes about 480 KB, 20 times reax's limit for its list; a
+  client loads the list into every conversation.
 - **New public names:** `rea.tools`, `rea.call`, `guide.read`, `reax engine install kuna|wabt`, `REAX_REA`,
-  `rea_failed`. The limit of the tool list goes from 16,384 to 24,576 bytes.
+  `rea_failed`, `engine_install_failed`. The limit of the tool list goes from 16,384 to 24,576 bytes.
 - **Version:** 7.2.0, published 2026-12-17, although it is younger than the old two-week rule. 6.8.0 was tried first:
   `npm audit` listed 2 critical and 5 high holes in its dependencies, and none of these in 7.2.0's.
 - **What it costs:** `npm install` brings about 240 MB more. They are optional: without them the 21
-  own operations and leanrea's guide still work.
+  own operations and leanrea's guide still work. rea 7.2.0 also needs Node 24.22.1 or newer in the 24 line, or
+  26.12.1 or newer; reax itself still runs on 24.15.
+- **Reviewed 2026-12-29** by four independent reviewers and a second check of each finding: 29 of 30 confirmed, all
+  fixed the same day (paths inside other arguments, a failed or stuck rea that was kept, processes left behind, cut
+  texts, search words, the installer's errors, false sentences in the documents). The one not shown to happen with the
+  real rea (a crash hidden by a helper process) was hardened too.
 - **Licences:** rea is MIT and ships its own dependencies with their notices; two of them are under the LGPL
   (`frida`, with the wxWindows exception, and `openpgp`). They are loaded in rea's process, never in reax's.
 - **CI:** the list of parts (SBOM) is made from the lockfile, because npm refuses to list rea's bundled packages from

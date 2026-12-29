@@ -73,11 +73,13 @@ export const ENGINES: Record<string, Engine> = {
 
 const folder = (home: string, name: string) => join(home, "engines", `${name}-${ENGINES[name]!.version}`);
 
+const program = (e: Engine) => `${e.program}${process.platform === "win32" ? ".exe" : ""}`;
+
 /** The installed engine's program, or null. */
 export function engineProgram(home: string, name: string): string | null {
   const e = ENGINES[name];
   if (!e) return null;
-  const p = join(folder(home, name), `${e.program}${process.platform === "win32" ? ".exe" : ""}`);
+  const p = join(folder(home, name), program(e));
   return existsSync(p) ? p : null;
 }
 
@@ -117,13 +119,12 @@ export async function installEngine(
       reason: `${name} has no build for ${process.platform} on ${process.arch}`,
       remediation: `Build it from its source and set ${e.env}`,
     });
-  const failed = (why: string) => new CoreError("engine_failed", { engine: name, why });
+  const failed = (why: string) => new CoreError("engine_install_failed", { engine: name, why });
   const bytes = await get(`${e.url}/${a.file}`).catch((x: Error) => {
     throw failed(`the download failed: ${x.message}. Behind a proxy, set NODE_USE_ENV_PROXY=1`);
   });
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  if (sha256 !== a.sha256)
-    throw failed(`the download is not the recorded file (SHA-256 ${sha256}, not ${a.sha256}); nothing was installed`);
+  if (sha256 !== a.sha256) throw failed(`the download is not the recorded file (SHA-256 ${sha256}, not ${a.sha256})`);
   const engines = join(home, "engines");
   mkdirSync(engines, { recursive: true, mode: 0o700 });
   const work = mkdtempSync(join(engines, ".new-"));
@@ -134,13 +135,23 @@ export async function installEngine(
       process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
     const r = await runProcess({ program: tar, args: ["-xf", a.file], cwd: work });
     if (r.code !== 0) throw failed(`tar could not unpack it: ${r.stderr.slice(0, 500)}`);
-    renameSync(join(work, a.folder), folder(home, name));
+    // another install can have finished meanwhile; a folder without its program is what an interrupted removal left
+    const now = engineProgram(home, name);
+    if (now) return done(now, true);
+    const unpacked = join(work, a.folder);
+    if (!existsSync(join(unpacked, program(e)))) throw failed(`${e.program} is not in the unpacked release`);
+    try {
+      rmSync(folder(home, name), { recursive: true, force: true });
+      renameSync(unpacked, folder(home, name));
+    } catch (x) {
+      const other = engineProgram(home, name);
+      if (other) return done(other, true);
+      throw failed(`it could not be put in place: ${(x as Error).message}`);
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
-  const path = engineProgram(home, name);
-  if (!path) throw failed(`${e.program} is not in the unpacked release`);
-  return done(path, false);
+  return done(join(folder(home, name), program(e)), false);
 }
 
 async function download(url: string): Promise<Uint8Array> {
