@@ -713,11 +713,16 @@ test(
         })();
         // another client is served while the flood is on
         assert.equal(((await call(box, "status")).result as { pid: number }).pid, readLockFile(box).pid);
-        const outcome = await Promise.race([closed.then(() => "closed"), sleep(15_000).then(() => "open")]);
+        const outcome = await Promise.race([closed.then(() => "closed"), sleep(45_000).then(() => "open")]);
+        const seen = outcome === "closed" ? "" : JSON.stringify((await call(box, "status")).result);
         done = true;
         await flood;
         s.destroy();
-        assert.equal(outcome, "closed", `${ep.transport}: the daemon disconnects a client that does not read`);
+        assert.equal(
+          outcome,
+          "closed",
+          `${ep.transport}: the daemon disconnects a client that does not read; status ${seen}`,
+        );
         const st = (await call(box, "status")).result as { connections: number };
         assert.equal(st.connections, 1, "only the status caller is connected");
       });

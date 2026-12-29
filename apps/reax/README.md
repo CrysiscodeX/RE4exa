@@ -127,7 +127,7 @@ rea needs Node 24.22.1 or newer in the 24 line, or 26.12.1 or newer: on another 
 saying so, and the rest of reax works.
 
 ```sh
-reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256
+reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256 (Linux and Mac)
 reax engine install wabt                       # the same for WebAssembly
 reax op rea.tools query=decompile              # find a tool
 reax op rea.tools name=procedure_pseudo_code   # its arguments

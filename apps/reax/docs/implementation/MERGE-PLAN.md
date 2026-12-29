@@ -10,7 +10,7 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 |---|---|---|---|
 | rea 7.2.0 (`rea-agents` on npm) | MIT | an optional npm dependency, run as its own process; `rea.tools` finds one of its 288 tools, `rea.call` runs it | in |
 | leanrea (commit 09ba4aa) | MIT | its guide is copied to `apps/reax/skills/leanrea/` with its licence; `guide.read` returns it | in |
-| Kuna 1.982 (decompiler, derived from Ghidra) | Apache-2.0 | `reax engine install kuna` downloads the pinned release, checks its SHA-256 and keeps it in the reax home; rea finds it there | in |
+| Kuna 1.1000 (decompiler, derived from Ghidra) | Apache-2.0 | `reax engine install kuna` downloads the pinned release, checks its SHA-256 and keeps it in the reax home; rea finds it there | in, on Linux and the Mac: rea refuses to run Kuna on Windows, where Ghidra or WSL2 is the way |
 | WABT 1.0.42 (WebAssembly tools) | Apache-2.0 | `reax engine install wabt`, the same way; no build for Intel Macs | in |
 | JADX and Apktool (Android) | Apache-2.0 | the same; needs Java | next |
 | Ghidra (second decompiler) | Apache-2.0 | already passed on: set `GHIDRA_INSTALL_DIR` | works through rea, not tried here |
@@ -23,8 +23,8 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 Through `reax op`, on files whose content was known: a SQLite database, a .NET library, a zip archive
 (listed and unpacked), an Electron app (version, message channel and web address found), and a stripped C
 program (its functions listed, one decompiled; the code has the source's length check, loop and
-remainder). CI runs the bridge's tests, and since the review installs both engines, decompiles one program and reads
-one WebAssembly file, on Linux, Windows and the Mac. Not tried yet: an Android app, firmware, network captures, a
+remainder). CI runs the bridge's tests on Linux, Windows and the Mac, and
+since the review installs each engine there is for the machine and gets one answer that needs it. Not tried yet: an Android app, firmware, network captures, a
 running program.
 
 ## What this does not say

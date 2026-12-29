@@ -5,6 +5,7 @@ import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { isCoreError } from "@re4exa/core/errors";
 import { ENGINES, engineProgram, installEngine } from "../src/bridge/engines.ts";
 import { closeReaSessions } from "../src/bridge/rea.ts";
 import { runOperation } from "../src/ops/registry.ts";
@@ -39,3 +40,12 @@ test("WABT is installed over a folder without its program, and reads a module", 
   assert.equal((await installEngine(home, "wabt")).reused, false);
   assert.match(await call({ tool: "inspect_wasm_artifact", arguments: { path: "hello-wasm32-wasi-s.wasm" } }), /wasi/);
 });
+
+for (const [name, e] of Object.entries(ENGINES))
+  if (!e.assets[`${process.platform}-${process.arch}`])
+    test(`${name}, which is not for this machine, is not downloaded, and the error says what to do instead`, async () => {
+      await assert.rejects(
+        installEngine(home, name, () => assert.fail("downloaded")),
+        (x) => isCoreError(x, "engine_unavailable") && String(x.detail?.remediation).includes(e.otherwise ?? e.env),
+      );
+    });

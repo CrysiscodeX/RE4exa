@@ -18,13 +18,15 @@ interface Engine {
   /** rea's setting for it, and whether that takes the program or the program's folder. */
   env: string;
   envIs: "program" | "folder";
+  /** What to do on a system for which there is nothing to install. */
+  otherwise?: string;
   /** Per `${process.platform}-${process.arch}`: the file, and the one folder it unpacks to. */
   assets: Record<string, { file: string; folder: string; sha256: string }>;
 }
 
-const kuna = (system: string, type: string, sha256: string) => ({
-  file: `kuna-v1.982-${system}.${type}`,
-  folder: `kuna-v1.982-${system}`,
+const kuna = (system: string, sha256: string) => ({
+  file: `kuna-v1.1000-${system}.tar.gz`,
+  folder: `kuna-v1.1000-${system}`,
   sha256,
 });
 const wabt = (system: string, sha256: string) => ({
@@ -34,24 +36,23 @@ const wabt = (system: string, sha256: string) => ({
 });
 
 export const ENGINES: Record<string, Engine> = {
-  // the project publishes no checksums: these were taken from its release on 2026-12-29
+  // the release that rea 7.2.0 names as verified. The project publishes no checksums: these were taken from it on
+  // 2026-12-29
   kuna: {
-    version: "1.982",
+    version: "1.1000",
     about: "decompiler for native programs (Noelo-Lab/kuna, Apache-2.0, derived from Ghidra)",
-    url: "https://github.com/Noelo-Lab/kuna/releases/download/v1.982",
+    url: "https://github.com/Noelo-Lab/kuna/releases/download/v1.1000",
     program: "kuna",
     env: "REA_KUNA_COMMAND",
     envIs: "program",
+    // Kuna has a build for Windows, but rea refuses to run it there
+    otherwise:
+      "rea runs Kuna only on Linux and macOS. On Windows use reax inside WSL2, or install a JDK 25 or newer and Ghidra 12.2 or newer, and set GHIDRA_INSTALL_DIR to Ghidra's folder",
     assets: {
-      "darwin-arm64": kuna("macos-arm64", "tar.gz", "1caf2fb7d377029416114b4c2cb627db43638d76ccc1b1589d1e75a744fdcb40"),
-      "darwin-x64": kuna("macos-x86_64", "tar.gz", "b324149c17d34a2f227070c84d32b9eb875be94d892446ffcda1cb121b904de9"),
-      "linux-arm64": kuna("linux-arm64", "tar.gz", "c66333cc81436a13b0cc43bbc818048eb48dbfdc9756db3c5da5bbc29cb5abe6"),
-      "linux-x64": kuna(
-        "linux-x86_64-musl",
-        "tar.gz",
-        "0ca8bf27a1765af9890621234134ba893a2947913e712ccecfc5954904c22822",
-      ),
-      "win32-x64": kuna("windows-x86_64", "zip", "c5a15805d5a64b791e2df31f8e42bfdd4c081b916f91fdbf596128eef9c811ba"),
+      "darwin-arm64": kuna("macos-arm64", "e88eaa860d69706a6d9c2ef28af227424335667397cca55285c9969f58620133"),
+      "darwin-x64": kuna("macos-x86_64", "91c26c3a1a0c5fcf7806d5847759c5062fffdc634fbc357a71a89cea352e4f23"),
+      "linux-arm64": kuna("linux-arm64", "7e530c360cf4ecd529c8879b2dbcdca40201e18fdcc2002ae5ac8cf172fe16b5"),
+      "linux-x64": kuna("linux-x86_64-musl", "df4f6b4aca44f3628fed3f539109f90b332ebc1bd4427af7fea5f10a82aed830"),
     },
   },
   // the same checksums as the project publishes; it has no build for Macs with an Intel chip
@@ -116,8 +117,8 @@ export async function installEngine(
   if (!a)
     throw new CoreError("engine_unavailable", {
       engine: name,
-      reason: `${name} has no build for ${process.platform} on ${process.arch}`,
-      remediation: `Build it from its source and set ${e.env}`,
+      reason: `there is no ${name} to install for ${process.platform} on ${process.arch}`,
+      remediation: e.otherwise ?? `Build it from its source and set ${e.env}`,
     });
   const failed = (why: string) => new CoreError("engine_install_failed", { engine: name, why });
   const bytes = await get(`${e.url}/${a.file}`).catch((x: Error) => {
