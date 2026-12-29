@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url";
 import { CoreError, isCoreError } from "@re4exa/core/errors";
 import { envelope } from "@re4exa/core/policy/taint";
 import { ENGINES, installEngine } from "./bridge/engines.ts";
+import { prepareKuna } from "./bridge/rea.ts";
 import { engineList, engineListText } from "./bridge/status.ts";
 import { CALL_TIMEOUT_MS, daemonCall, daemonSession } from "./daemon/client.ts";
 import { checkHome, files, POSIX, readSmall } from "./daemon/paths.ts";
@@ -461,7 +462,11 @@ export async function main(argv: string[]): Promise<number> {
     }
     if (cmd === "setup" || cmd === "uninstall") return setupCommand(cmd, rest, out);
     if (cmd === "engine" && rest[0] === "install" && rest[1] && rest.length === 2) {
-      out(toJson(await installEngine(reaxHome(), rest[1]), 1));
+      const done = await installEngine(reaxHome(), rest[1]);
+      const problem = rest[1] === "kuna" ? await prepareKuna(reaxHome()) : null;
+      out(
+        toJson({ ...done, ...(problem ? { problem: `rea could not build the helper it needs: ${problem}` } : {}) }, 1),
+      );
       return 0;
     }
     if (cmd === "engine" && rest[0] === "list" && rest.slice(1).every((a) => a === "--json")) {

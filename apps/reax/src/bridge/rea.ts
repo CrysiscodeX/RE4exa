@@ -7,9 +7,10 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { CoreError } from "@re4exa/core/errors";
 import { resolveInWorkspace } from "@re4exa/core/mcp/paths";
-import { spawnProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
+import { runProcess, spawnProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
 import "../errors.ts";
 import { reaxHome } from "../pm/db.ts";
 import { engineEnv } from "./engines.ts";
@@ -86,6 +87,39 @@ export function reaEnv(home: string, env = process.env): Record<string, string> 
   const path = Object.keys(out).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
   out[path] = [dirname(process.execPath), out[path]].filter(Boolean).join(delimiter);
   return out;
+}
+
+/** Per reax home: what went wrong, or null. A failure is not kept, so the next call tries again. */
+const prepared = new Map<string, Promise<string | null>>();
+const PREPARE =
+  "const m = await import(process.argv[1]); await m.prepareProcessOwnershipInspection(); process.exit(0);";
+
+/** On a Mac rea builds a small helper with Apple's Swift compiler before it starts a program, and keeps it in the
+ * user's cache folder. That can take over a minute, but for Kuna rea 7.2.0 counts it into the 10 seconds it gives
+ * `kuna --version`, and throws an unfinished build away: Kuna would fail each time. So it is built before, by rea's
+ * own function. It is built again after an update of macOS or the compiler. */
+export function prepareKuna(home: string, platform: string = process.platform): Promise<string | null> {
+  const env = reaEnv(home);
+  if (platform !== "darwin" || !env.REA_KUNA_COMMAND) return Promise.resolve(null);
+  let p = prepared.get(home);
+  if (!p) {
+    p = (async () => {
+      const module = pathToFileURL(join(reaPackage().dir, "dist", "process", "ProcessOwnershipObservation.js")).href;
+      mkdirSync(join(home, "rea", "tmp"), { recursive: true, mode: 0o700 });
+      const args = ["--input-type=module", "-e", PREPARE, module];
+      // rea itself stops the compiler after 120 seconds
+      const r = await runProcess({ program: process.execPath, args, cwd: home, env, timeoutMs: 150_000 });
+      if (r.code === 0) return null;
+      return r.timedOut ? "it took more than 150 seconds" : r.stderr.slice(-1000).trim() || `exit ${r.code}`;
+    })()
+      .catch((e: Error) => e.message)
+      .then((problem) => {
+        if (problem !== null) prepared.delete(home);
+        return problem;
+      });
+    prepared.set(home, p);
+  }
+  return p;
 }
 
 interface Pending {

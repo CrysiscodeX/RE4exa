@@ -137,6 +137,10 @@ reax op rea.call tool=procedure_pseudo_code open=./program 'arguments={"procedur
 reax op guide.read                             # leanrea: the fastest command for each kind of file
 ```
 
+On a Mac, Kuna also needs Apple's command line tools (`xcode-select --install`): rea builds a small helper with them.
+`reax engine install kuna` has it built, which can take a minute or two; after an update of macOS or of those tools
+the next `rea.call` does it again.
+
 `rea.call` works outside reax's sandbox, and some of rea's tools run programs, reach devices or the network, or
 change files. reax passes on rea's answers without checking them. What is merged and what comes next:
 [MERGE-PLAN.md](docs/implementation/MERGE-PLAN.md).

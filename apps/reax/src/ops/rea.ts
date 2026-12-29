@@ -1,7 +1,16 @@
 // rea's tools as reax operations (src/bridge/rea.ts). Two operations instead of one per tool: the full
 // list of rea's tools with their schemas takes about 480 KB, 20 times the limit of reax's own list.
 import { CoreError } from "@re4exa/core/errors";
-import { CALL_MS, type ReaTool, reaArguments, reaPath, reaTurn, saveAnswer, withRea } from "../bridge/rea.ts";
+import {
+  CALL_MS,
+  prepareKuna,
+  type ReaTool,
+  reaArguments,
+  reaPath,
+  reaTurn,
+  saveAnswer,
+  withRea,
+} from "../bridge/rea.ts";
 import { PLATFORMS as ALL } from "../ledger/schema.ts";
 import { reaxHome } from "../pm/db.ts";
 import type { Operation, OpResult } from "./types.ts";
@@ -217,6 +226,10 @@ export const reaCall: Operation = {
     const home = reaxHome(ctx.home);
     const name = String(args.tool);
     const ms = args.timeout_ms as number;
+    const stopped = new Promise<never>((_, no) =>
+      ctx.signal?.addEventListener("abort", () => no(ctx.signal!.reason), { once: true }),
+    );
+    const problem = await Promise.race([prepareKuna(home), stopped]);
     const { a, version } = await reaTurn(ctx.workspace, ctx.home, ctx.signal, async (s) => {
       const tools = await s.tools;
       const tool = tools.find((t) => t.name === name);
@@ -224,7 +237,13 @@ export const reaCall: Operation = {
       const call = async (tool: string, given: Record<string, unknown>) => {
         const r = (await s.request("tools/call", { name: tool, arguments: given }, ms, ctx.signal)) as ReaAnswer;
         const a = answer(r);
-        if (r.isError) throw new CoreError("rea_failed", { engine: "rea", tool, ...refusal(a) });
+        if (r.isError)
+          throw new CoreError("rea_failed", {
+            engine: "rea",
+            tool,
+            ...refusal(a),
+            ...(problem ? { helper_not_built: problem } : {}),
+          });
         return a;
       };
       const given = reaArguments(ctx.workspace, home, tool, (args.arguments ?? {}) as Record<string, unknown>);

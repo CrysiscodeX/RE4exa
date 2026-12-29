@@ -50,6 +50,10 @@ came back, equal to the source but for the names of local variables, which an ap
 - rea answers with a summary when an answer is over 32 KiB, and names the next call for the rest. That works in one
   `reax mcp` session; `reax op` asks for the whole answer instead.
 - rea keeps its own cache in the user's cache folder (`~/.cache/rea` on Linux), outside the reax home.
+- On a Mac rea builds a helper with Apple's Swift compiler before it starts a program. For Kuna, rea 7.2.0 counts that
+  into the 10 seconds it allows for `kuna --version` and throws away an unfinished build, so on a slow Mac Kuna failed
+  (CI, Intel Mac, 2026-12-29). reax therefore has rea build the helper first (`prepareKuna` in `src/bridge/rea.ts`),
+  through a function inside rea that is not a published interface: check it at each update of rea.
 - API keys and tokens in the environment are not passed on to rea.
 
 ## Next, in order

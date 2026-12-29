@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
 import { ENGINES, engineProgram, installEngine } from "../src/bridge/engines.ts";
-import { closeReaSessions, reaArguments, reaEnv, reaSession } from "../src/bridge/rea.ts";
+import { closeReaSessions, prepareKuna, reaArguments, reaEnv, reaSession } from "../src/bridge/rea.ts";
 import { engineList, engineListText, reaState } from "../src/bridge/status.ts";
 import { operation, runOperation } from "../src/ops/registry.ts";
 
@@ -236,4 +236,34 @@ test("engine list sorts rea's report: ways to work, opened programs, reasons on 
 test("an empty setting is left out: rea does not start with an empty JAVA_HOME", () => {
   assert.equal("JAVA_HOME" in reaEnv(home, { JAVA_HOME: "" }), false);
   assert.equal(reaEnv(home, { JAVA_HOME: "/j" }).JAVA_HOME, "/j");
+});
+
+test("what rea needs on a Mac for Kuna is built by rea's own function, once, and only for Kuna", async () => {
+  const kuna = process.env.REA_KUNA_COMMAND;
+  const h = join(root, "mac");
+  mkdirSync(h);
+  try {
+    delete process.env.REA_KUNA_COMMAND;
+    assert.equal(await prepareKuna(h, "darwin"), null);
+    assert.deepEqual(readdirSync(h), [], "without Kuna nothing is started");
+    process.env.REA_KUNA_COMMAND = join(h, "kuna");
+    assert.equal(await prepareKuna(h, "linux"), null);
+    assert.deepEqual(readdirSync(h), []);
+    // the installed rea has the function; on Windows it refuses, as rea has no use for it there
+    if (process.platform !== "win32") assert.equal(await prepareKuna(h, "darwin"), null);
+    const twice = [prepareKuna(h, "darwin"), prepareKuna(h, "darwin")];
+    assert.equal(twice[0], twice[1], "two calls at once share one build");
+    await twice[0];
+    const other = join(root, "mac2");
+    mkdirSync(other);
+    process.env.REAX_REA = join(root, "no-rea");
+    assert.match(String(await prepareKuna(other, "darwin")), /not installed|readable package/);
+    delete process.env.REAX_REA;
+    if (process.platform !== "win32")
+      assert.equal(await prepareKuna(other, "darwin"), null, "a failure is not kept: the next call tries again");
+  } finally {
+    delete process.env.REAX_REA;
+    if (kuna === undefined) delete process.env.REA_KUNA_COMMAND;
+    else process.env.REA_KUNA_COMMAND = kuna;
+  }
 });

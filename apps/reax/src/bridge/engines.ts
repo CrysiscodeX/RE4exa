@@ -53,6 +53,9 @@ export const ENGINES: Record<string, Engine> = {
     program: "kuna",
     env: "REA_KUNA_COMMAND",
     envIs: "program",
+    ...(process.platform === "darwin"
+      ? { needs: "Apple's command line tools (xcode-select --install), with which rea builds a helper once" }
+      : {}),
     // Kuna has a build for Windows, but rea refuses to run it there
     otherwise:
       "rea runs Kuna only on Linux and macOS. On Windows use reax inside WSL2, or install a JDK 25 or newer and Ghidra 12.2 or newer, and set GHIDRA_INSTALL_DIR to Ghidra's folder",
