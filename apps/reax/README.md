@@ -129,7 +129,10 @@ saying so, and the rest of reax works.
 ```sh
 reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256 (Linux and Mac)
 reax engine install wabt                       # the same for WebAssembly
-reax engine install jadx                       # the same for Android apps; needs a JDK 17 or newer
+reax engine install jadx                       # the same for the code of Android apps; needs a JDK 17 or newer
+reax engine install apktool                    # the same for their texts and manifest; needs Java 8 or newer
+reax engine install yara                       # the same for scanning files with your own YARA rules
+reax engine install wakaru                     # the same for packed JavaScript (Linux, Intel or AMD)
 reax engine list                               # what is installed, and which of rea's tools can run on this machine
 reax op rea.tools query=decompile              # find a tool
 reax op rea.tools name=procedure_pseudo_code   # its arguments
@@ -140,6 +143,12 @@ reax op guide.read                             # leanrea: the fastest command fo
 On a Mac, Kuna also needs Apple's command line tools (`xcode-select --install`): rea builds a small helper with them.
 `reax engine install kuna` has it built, which can take a minute or two; after an update of macOS or of those tools
 the next `rea.call` does it again.
+
+For network captures and firmware, rea uses programs you install yourself; `reax engine list` says which tools wait for
+what. Tried on Linux: TShark 4.2.2 (Ubuntu's package `tshark`, found on the PATH), Unblob
+(`pipx install unblob==26.6.4`, then set `REA_UNBLOB_COMMAND` to its full path; each kind of file system also needs its
+own unpacker) and Binwalk (`cargo install --locked binwalk@3.1.0`, then `REA_BINWALK_COMMAND`). rea runs Unblob and
+Binwalk only on Linux.
 
 `rea.call` works outside reax's sandbox, and some of rea's tools run programs, reach devices or the network, or
 change files. reax passes on rea's answers without checking them. What is merged and what comes next:

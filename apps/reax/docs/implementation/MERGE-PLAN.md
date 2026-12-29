@@ -13,9 +13,13 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 | Kuna 1.1000 (decompiler, derived from Ghidra) | Apache-2.0 | `reax engine install kuna` downloads the pinned release, checks its SHA-256 and keeps it in the reax home; rea finds it there | in, on Linux and the Mac: rea refuses to run Kuna on Windows, where Ghidra or WSL2 is the way |
 | WABT 1.0.42 (WebAssembly tools) | Apache-2.0 | `reax engine install wabt`, the same way; no build for Intel Macs | in |
 | JADX (Android; jadx-headless-mcp 0.8.0, the file rea names) | Apache-2.0 | `reax engine install jadx`, the same way; needs a JDK 17 or newer, which reax does not install | in |
-| Apktool (Android resources) | Apache-2.0 | rea wants a command, not the Java archive: set `REA_APKTOOL_COMMAND` | not tried here |
+| Apktool 3.0.3 (Android texts and manifest) | Apache-2.0 | `reax engine install apktool`, the same way; rea wants a command, so reax adds a small one beside the Java archive; needs Java 8 or newer | in |
+| YARA-X 1.16.0 (finds patterns, with the user's rules) | BSD-3-Clause | `reax engine install yara`, the same way | in |
+| Wakaru 1.14.0 (packed JavaScript) | Apache-2.0 | `reax engine install wakaru`, from the npm registry; rea runs it only on Linux with an Intel or AMD processor | in, there |
+| Unblob 26.6.4, Binwalk 3.1.0 (firmware) | MIT | the user installs them and sets `REA_UNBLOB_COMMAND`, `REA_BINWALK_COMMAND`; no ready-made programs to download; Linux only | works through rea on small images made for it, by hand; not in CI |
+| TShark 4.2.2 (network captures) | GPL-2.0-or-later | a separate program the user installs; rea finds it on the PATH | works through rea on a small capture made for it, by hand; not in CI |
 | Ghidra (second decompiler) | Apache-2.0 | already passed on: set `GHIDRA_INSTALL_DIR` | works through rea, not tried here |
-| Rizin, GDB, tshark, sigrok | LGPL, GPL | separate programs the user installs; rea calls them; never linked or copied | not tried here |
+| Rizin, GDB, sigrok | LGPL, GPL | separate programs the user installs; rea calls them; never linked or copied (Rizin has a download, but it is 137 MB) | not tried here |
 | Frida, Android devices | wxWindows, Apache-2.0 | through rea; needs a device or a running program | not tried here; Frida also needs its install script, which `npm ci --ignore-scripts` skips |
 | IDA, Hopper, JEB | commercial | through rea, with the user's own licence | not tried here |
 
@@ -31,7 +35,11 @@ program (its functions listed, one decompiled; the code has the source's length 
 remainder). CI runs the bridge's tests on Linux, Windows and the Mac, and
 since the review installs each engine there is for the machine and gets one answer that needs it. On 2026-12-29 also an
 Android app written for this (`test/fixtures/android`): name, version, permission, address and the code of its methods
-came back, equal to the source but for the names of local variables, which an app does not keep. Not tried yet: a real, obfuscated Android app, firmware, network captures, a running program.
+came back, equal to the source but for the names of local variables, which an app does not keep. Its texts in two languages came back through Apktool.
+Also: a YARA rule found its text at every place in a file, a small webpack bundle was split into its modules, a tar
+archive inside a firmware image was unpacked and a gzip stream in another was found at its place, and a capture of five
+packets gave its addresses, name lookup and web address. Not tried yet: a real, obfuscated Android app, a real
+manufacturer's firmware, a large capture, a running program.
 
 ## What this does not say
 
@@ -58,5 +66,5 @@ came back, equal to the source but for the names of local variables, which an ap
 
 ## Next, in order
 
-1. Apktool; firmware and network captures.
+1. Tools that need a Mac, a phone or a running program, tried on real ones.
 2. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.

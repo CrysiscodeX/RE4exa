@@ -103,8 +103,8 @@ const text = (lines: string[]) => lines.map((l) => l.slice(0, l.search(/\S/)) + 
 export function engineListText(l: EngineList): string {
   const lines = ["Engines reax installs:"];
   for (const e of l.engines) {
-    lines.push(`  ${e.engine.padEnd(6)} ${e.path ? `installed: ${e.path}` : `not installed; ${e.next}`}`);
-    lines.push(`         ${e.about}${e.needs ? `; needs ${e.needs}` : ""}`);
+    lines.push(`  ${e.engine.padEnd(7)} ${e.path ? `installed: ${e.path}` : `not installed; ${e.next}`}`);
+    lines.push(`          ${e.about}${e.needs ? `; needs ${e.needs}` : ""}`);
   }
   if ("error" in l.rea) return text([...lines, `rea's tools cannot be used: ${l.rea.error}`]);
   const { version, tools, ready, need_open_program, decompilers, waiting } = l.rea;

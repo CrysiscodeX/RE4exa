@@ -1,6 +1,6 @@
 // The engines reax fetches on request: programs without dependencies that rea uses when it finds them.
 // `reax engine install <name>` downloads the release named here, checks it against the SHA-256 recorded
-// here and unpacks it, with its licence, under the reax home; reaEnv (rea.ts) tells rea where it is.
+// here and unpacks it under the reax home; reaEnv (rea.ts) tells rea where it is.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,8 +22,10 @@ interface Engine {
   otherwise?: string;
   /** What else the user needs for it. */
   needs?: string;
-  /** Per `${process.platform}-${process.arch}`: the file, and the one folder it unpacks to; without a folder, the
-   * file itself is what is installed. */
+  /** Files reax adds, executable: name and content. */
+  adds?: Record<string, string>;
+  /** Per `${process.platform}-${process.arch}`: the file, and the one folder it unpacks to, if it has one. A Java
+   * archive is not unpacked. */
   assets: Record<string, { file: string; folder?: string; sha256: string }>;
 }
 
@@ -42,6 +44,16 @@ const JADX = {
   file: "jadx-headless-mcp-0.8.0-all.jar",
   sha256: "4b9a01c23845c123c217840182d2b5f2c26a7ca20dec3d08810b310fc80a2372",
 };
+
+const yara = (file: string, sha256: string) => ({ file: `yara-x-v1.16.0-${file}`, sha256 });
+
+const APKTOOL = {
+  file: "apktool_3.0.3.jar",
+  sha256: "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423",
+};
+// the settings of the project's own wrapper script: without them Java refuses some apps' archives
+const APKTOOL_JAVA =
+  "-Xmx1024M -Djava.awt.headless=true -Duser.language=en -Dfile.encoding=UTF8 -Djdk.util.zip.disableZip64ExtraFieldValidation=true -Djdk.nio.zipfs.allowDotZipEntry=true";
 
 export const ENGINES: Record<string, Engine> = {
   // the release that rea 7.2.0 names as verified. The project publishes no checksums: these were taken from it on
@@ -92,12 +104,89 @@ export const ENGINES: Record<string, Engine> = {
     needs: "a full JDK, version 17 or newer, on the PATH or in JAVA_HOME; reax does not install Java",
     assets: { "darwin-arm64": JADX, "darwin-x64": JADX, "linux-arm64": JADX, "linux-x64": JADX, "win32-x64": JADX },
   },
+  // the same file at GitHub and at the project's Bitbucket page, 2026-12-29. rea wants a command, so reax adds one
+  apktool: {
+    version: "3.0.3",
+    about: "Android resources and manifest (iBotPeaches/Apktool, Apache-2.0)",
+    url: "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3",
+    program: process.platform === "win32" ? "apktool.bat" : "apktool",
+    env: "REA_APKTOOL_COMMAND",
+    envIs: "program",
+    needs: "Java, version 8 or newer, on the PATH or in JAVA_HOME; reax does not install it",
+    adds:
+      process.platform === "win32"
+        ? {
+            "apktool.bat": [
+              "@echo off",
+              "setlocal",
+              'set "java=java.exe"',
+              'if defined JAVA_HOME set "java=%JAVA_HOME%\\bin\\java.exe"',
+              `"%java%" ${APKTOOL_JAVA} -jar "%~dp0${APKTOOL.file}" %*`,
+              "",
+            ].join("\r\n"),
+          }
+        : {
+            apktool: `#!/bin/sh\nexec "\${JAVA_HOME:+$JAVA_HOME/bin/}java" ${APKTOOL_JAVA} -jar "$(dirname "$0")/${APKTOOL.file}" "$@"\n`,
+          },
+    assets: {
+      "darwin-arm64": APKTOOL,
+      "darwin-x64": APKTOOL,
+      "linux-arm64": APKTOOL,
+      "linux-x64": APKTOOL,
+      "win32-x64": APKTOOL,
+    },
+  },
+  // the project publishes no checksums: these were taken from the release on 2026-12-29
+  yara: {
+    version: "1.16.0",
+    about: "scans files for patterns, with rules you give it (VirusTotal/yara-x, BSD-3-Clause)",
+    url: "https://github.com/VirusTotal/yara-x/releases/download/v1.16.0",
+    program: "yr",
+    env: "REA_YARA_COMMAND",
+    envIs: "program",
+    assets: {
+      "darwin-arm64": yara(
+        "aarch64-apple-darwin.gz",
+        "802b43a9dbdc0f2b6ea01d66f9269ff89f6d47a3bc175dfa3e0960b967ad445e",
+      ),
+      "darwin-x64": yara("x86_64-apple-darwin.gz", "a6c7773eb123cd33682d2921fc3ffeaa253241da661f03477cf0f296d61ec402"),
+      "linux-arm64": yara(
+        "aarch64-unknown-linux-gnu.gz",
+        "cf1f9c4e04964492870b94e1dc6196a771ff118e2cf2a37198f535c55bf122a2",
+      ),
+      "linux-x64": yara(
+        "x86_64-unknown-linux-gnu.gz",
+        "fcbf94231fc4d563a4f80c7c384499b6ab75894851308894071a0a319f9801a2",
+      ),
+      "win32-x64": yara(
+        "x86_64-pc-windows-msvc.zip",
+        "3e688c655335211f76e3d83e60e37dd871ec3feba9e6ba1bbce29efce0b372b5",
+      ),
+    },
+  },
+  // the version rea 7.2.0 names as verified; the file matches the SHA-512 in the npm registry
+  wakaru: {
+    version: "1.14.0",
+    about: "makes packed JavaScript readable again (pionxzh/wakaru, Apache-2.0)",
+    url: "https://registry.npmjs.org/@wakaru/cli-linux-x64/-",
+    program: "wakaru",
+    env: "REA_WAKARU_COMMAND",
+    envIs: "program",
+    otherwise: "rea runs Wakaru only on Linux with an Intel or AMD processor; on Windows use reax inside WSL2",
+    assets: {
+      "linux-x64": {
+        file: "cli-linux-x64-1.14.0.tgz",
+        folder: "package",
+        sha256: "a694af34fde8e134f345f18056e468d5cb0af3521f51848e0d1165e476287782",
+      },
+    },
+  },
 };
 
 const folder = (home: string, name: string) => join(home, "engines", `${name}-${ENGINES[name]!.version}`);
 
 const program = (e: Engine) =>
-  process.platform === "win32" && !e.program.endsWith(".jar") ? `${e.program}.exe` : e.program;
+  process.platform === "win32" && !/\.(jar|bat)$/.test(e.program) ? `${e.program}.exe` : e.program;
 
 /** The installed engine's program, or null. */
 export function engineProgram(home: string, name: string): string | null {
@@ -163,8 +252,13 @@ export async function installEngine(
   try {
     const unpacked = join(work, a.folder ?? "file");
     if (!a.folder) mkdirSync(unpacked);
-    writeFileSync(join(a.folder ? work : unpacked, a.file), bytes);
-    if (a.folder) await unpack(work, a.file, failed);
+    const at = a.folder ? work : unpacked;
+    writeFileSync(join(at, a.file), bytes);
+    if (!a.file.endsWith(".jar")) {
+      await unpack(at, a.file, failed);
+      rmSync(join(at, a.file));
+    }
+    for (const [file, text] of Object.entries(e.adds ?? {})) writeFileSync(join(unpacked, file), text, { mode: 0o755 });
     // another install can have finished meanwhile; a folder without its program is what an interrupted removal left
     const now = engineProgram(home, name);
     if (now) return done(now, true);

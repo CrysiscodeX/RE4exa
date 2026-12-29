@@ -72,7 +72,7 @@ export const REAX_FAILURE_MODES = defineFailureModes({
   rea_failed: {
     retryable: false,
     message: "The tool ran and answered that it could not do this",
-    fix: "Read detail.why, the tool's own words (untrusted): it names a missing engine, a kind of file it does not read, or a wrong argument. For a missing decompiler run `reax engine install kuna` (Linux and Mac; it says what to do on Windows), for WebAssembly tools `reax engine install wabt`, for Android apps `reax engine install jadx`. rea.tools with name shows the tool's arguments, and with query finds another one",
+    fix: "Read detail.why, the tool's own words (untrusted): it names a missing engine, a kind of file it does not read, or a wrong argument. For a missing decompiler run `reax engine install kuna` (Linux and Mac; it says what to do on Windows), for WebAssembly tools `reax engine install wabt`, for Android apps `reax engine install jadx` (code) and `reax engine install apktool` (texts, manifest). `reax engine list` says what each waiting tool needs. rea.tools with name shows the tool's arguments, and with query finds another one",
   },
   engine_install_failed: {
     retryable: true,
