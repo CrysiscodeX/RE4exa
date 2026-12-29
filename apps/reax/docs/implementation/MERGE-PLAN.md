@@ -51,6 +51,5 @@ came back, equal to the source but for the names of local variables, which an ap
 ## Next, in order
 
 1. Apktool; firmware and network captures.
-2. `reax doctor` shows which engines are there and which of rea's tools wait for one.
-3. Assay gets the three new operations.
-4. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.
+2. Assay gets the three new operations.
+3. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.

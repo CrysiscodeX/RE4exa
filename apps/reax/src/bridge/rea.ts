@@ -76,7 +76,8 @@ const KEEP =
 
 export function reaEnv(home: string, env = process.env): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) if (v !== undefined && KEEP.test(k)) out[k] = v;
+  // rea does not start with an empty JAVA_HOME or setting of its own
+  for (const [k, v] of Object.entries(env)) if (v && KEEP.test(k)) out[k] = v;
   const tmp = join(home, "rea", "tmp");
   for (const k of ["TMPDIR", "TMP", "TEMP"]) out[k] = tmp;
   // the user's own setting for an engine comes before the installed one

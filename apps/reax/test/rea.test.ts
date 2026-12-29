@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
 import { ENGINES, engineProgram, installEngine } from "../src/bridge/engines.ts";
 import { closeReaSessions, reaArguments, reaEnv, reaSession } from "../src/bridge/rea.ts";
+import { engineList, engineListText, reaState } from "../src/bridge/status.ts";
 import { operation, runOperation } from "../src/ops/registry.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "reax-rea-")));
@@ -197,4 +198,46 @@ test("guide.read gives leanrea's guide and rea's", async () => {
   assert.match((await data("guide.read", { guide: "rea", reference })).text, /^# /m);
   for (const args of [{ reference }, { guide: "rea", reference: "../SKILL.md" }])
     await assert.rejects(runOperation("guide.read", args, ctx), (e) => isCoreError(e, "bad_request"));
+});
+
+test("engine list counts every tool of rea's once, and says what to do for those that wait", async () => {
+  const l = await engineList(home, workspace);
+  assert.ok(!("error" in l.rea), JSON.stringify(l.rea));
+  const waiting = l.rea.waiting.flatMap((w) => w.tools);
+  assert.equal(l.rea.ready + l.rea.need_open_program + waiting.length, l.rea.tools);
+  assert.equal(l.rea.tools, (await data("rea.tools", { limit: 1 })).page.total);
+  // no engine is installed in this home
+  assert.deepEqual(
+    l.engines.map((e) => e.path),
+    l.engines.map(() => null),
+  );
+  if (!process.env.REA_JADX_MCP_JAR)
+    assert.equal(l.rea.waiting.find((w) => w.tools.includes("inspect_android_class"))?.why, "reax engine install jadx");
+  assert.match(engineListText(l), /jadx +not installed; reax engine install jadx\n/);
+});
+
+test("engine list sorts rea's report: ways to work, opened programs, reasons on one line", () => {
+  const rea = reaState("1", {
+    tool_availability: {
+      groups: [
+        { names: ["a", "b"], available: true },
+        { names: ["c"], available: false, reason: "target_required", remediation: "open it" },
+        { names: ["d"], modes: [{ available: false, remediation: "x" }, { available: true }] },
+        { names: ["e", "f", "g", "h"], modes: [{ available: false, remediation: "get\nE" }] },
+      ],
+    },
+    analysis_provider_candidates: [
+      { provider: { name: "K" }, availability: { status: "available" } },
+      { provider: { name: "G" }, availability: { status: "unavailable" } },
+    ],
+  });
+  const waiting = [{ tools: ["e", "f", "g", "h"], why: "get\nE" }];
+  assert.deepEqual(rea, { version: "1", tools: 8, ready: 3, need_open_program: 1, decompilers: ["K"], waiting });
+  assert.match(engineListText({ engines: [], rea }), /\n {4}e, f, g and 1 more\n {6}get E$/);
+  assert.throws(() => reaState("1", {}), /no list of tools/);
+});
+
+test("an empty setting is left out: rea does not start with an empty JAVA_HOME", () => {
+  assert.equal("JAVA_HOME" in reaEnv(home, { JAVA_HOME: "" }), false);
+  assert.equal(reaEnv(home, { JAVA_HOME: "/j" }).JAVA_HOME, "/j");
 });
