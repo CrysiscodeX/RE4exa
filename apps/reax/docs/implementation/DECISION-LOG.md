@@ -1136,7 +1136,7 @@ Decided by the Orchestrator, without asking the user; commit `06b3736`.
 - **Why a bridge and not copied code:** all of rea is reachable at once, and an update of rea is a version number.
 - **Why two operations:** rea's own tool list (288 tools) takes about 480 KB, 20 times reax's limit for its list; a
   client loads the list into every conversation.
-- **New public names:** `rea.tools`, `rea.call`, `guide.read`, `reax engine install kuna|wabt`, `REAX_REA`,
+- **New public names:** `rea.tools`, `rea.call`, `guide.read`, `reax engine install kuna|wabt|jadx`, `REAX_REA`,
   `rea_failed`, `engine_install_failed`. The limit of the tool list goes from 16,384 to 24,576 bytes.
 - **Version:** 7.2.0, published 2026-12-17, although it is younger than the old two-week rule. 6.8.0 was tried first:
   `npm audit` listed 2 critical and 5 high holes in its dependencies, and none of these in 7.2.0's.

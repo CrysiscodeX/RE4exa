@@ -41,6 +41,22 @@ test("WABT is installed over a folder without its program, and reads a module", 
   assert.match(await call({ tool: "inspect_wasm_artifact", arguments: { path: "hello-wasm32-wasi-s.wasm" } }), /wasi/);
 });
 
+test("JADX is installed, and gives back the source of an Android app", { skip: skip("jadx") }, async () => {
+  assert.match(String((await installEngine(home, "jadx")).needs), /JDK/);
+  const android = join(import.meta.dirname, "fixtures", "android");
+  const ask = async (tool: string, args: object) => {
+    const call = { tool, arguments: { path: "notes.apk", ...args } };
+    return JSON.stringify((await runOperation("rea.call", call, { workspace: android, home })).data);
+  };
+  // the values stand in fixtures/android/src
+  const app = await ask("inspect_android_package", {});
+  for (const x of ["org.example.reaxnotes", "1.2", "android.permission.INTERNET"]) assert.ok(app.includes(x), x);
+  const class_name = "org.example.reaxnotes.Notes";
+  assert.match(await ask("inspect_android_class", { class_name }), /https:\/\/notes\.example\.org\/sync/);
+  const code = await ask("inspect_android_method", { class_name, method_name: "unlock" });
+  for (const x of ["* 31", "% 1009 == 412"]) assert.ok(code.includes(x), x);
+});
+
 for (const [name, e] of Object.entries(ENGINES))
   if (!e.assets[`${process.platform}-${process.arch}`])
     test(`${name}, which is not for this machine, is not downloaded, and the error says what to do instead`, async () => {

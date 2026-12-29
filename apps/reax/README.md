@@ -129,6 +129,7 @@ saying so, and the rest of reax works.
 ```sh
 reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256 (Linux and Mac)
 reax engine install wabt                       # the same for WebAssembly
+reax engine install jadx                       # the same for Android apps; needs a JDK 17 or newer
 reax op rea.tools query=decompile              # find a tool
 reax op rea.tools name=procedure_pseudo_code   # its arguments
 reax op rea.call tool=procedure_pseudo_code open=./program 'arguments={"procedure":"main"}'

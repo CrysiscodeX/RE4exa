@@ -12,7 +12,8 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 | leanrea (commit 09ba4aa) | MIT | its guide is copied to `apps/reax/skills/leanrea/` with its licence; `guide.read` returns it | in |
 | Kuna 1.1000 (decompiler, derived from Ghidra) | Apache-2.0 | `reax engine install kuna` downloads the pinned release, checks its SHA-256 and keeps it in the reax home; rea finds it there | in, on Linux and the Mac: rea refuses to run Kuna on Windows, where Ghidra or WSL2 is the way |
 | WABT 1.0.42 (WebAssembly tools) | Apache-2.0 | `reax engine install wabt`, the same way; no build for Intel Macs | in |
-| JADX and Apktool (Android) | Apache-2.0 | the same; needs Java | next |
+| JADX (Android; jadx-headless-mcp 0.8.0, the file rea names) | Apache-2.0 | `reax engine install jadx`, the same way; needs a JDK 17 or newer, which reax does not install | in |
+| Apktool (Android resources) | Apache-2.0 | rea wants a command, not the Java archive: set `REA_APKTOOL_COMMAND` | not tried here |
 | Ghidra (second decompiler) | Apache-2.0 | already passed on: set `GHIDRA_INSTALL_DIR` | works through rea, not tried here |
 | Rizin, GDB, tshark, sigrok | LGPL, GPL | separate programs the user installs; rea calls them; never linked or copied | not tried here |
 | Frida, Android devices | wxWindows, Apache-2.0 | through rea; needs a device or a running program | not tried here; Frida also needs its install script, which `npm ci --ignore-scripts` skips |
@@ -24,8 +25,9 @@ Through `reax op`, on files whose content was known: a SQLite database, a .NET l
 (listed and unpacked), an Electron app (version, message channel and web address found), and a stripped C
 program (its functions listed, one decompiled; the code has the source's length check, loop and
 remainder). CI runs the bridge's tests on Linux, Windows and the Mac, and
-since the review installs each engine there is for the machine and gets one answer that needs it. Not tried yet: an Android app, firmware, network captures, a
-running program.
+since the review installs each engine there is for the machine and gets one answer that needs it. On 2026-12-29 also an
+Android app written for this (`test/fixtures/android`): name, version, permission, address and the code of its methods
+came back, equal to the source but for the names of local variables, which an app does not keep. Not tried yet: a real, obfuscated Android app, firmware, network captures, a running program.
 
 ## What this does not say
 
@@ -48,7 +50,7 @@ running program.
 
 ## Next, in order
 
-1. `engine install` for JADX and Apktool; try an Android app.
+1. Apktool; firmware and network captures.
 2. `reax doctor` shows which engines are there and which of rea's tools wait for one.
 3. Assay gets the three new operations.
 4. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.

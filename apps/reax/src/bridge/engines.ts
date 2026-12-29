@@ -13,15 +13,18 @@ interface Engine {
   /** What it is for, its project and its licence. */
   about: string;
   url: string;
-  /** The program that shows it is installed, inside its folder and without .exe. */
+  /** The program (without .exe) or Java archive that shows it is installed, inside its folder. */
   program: string;
   /** rea's setting for it, and whether that takes the program or the program's folder. */
   env: string;
   envIs: "program" | "folder";
   /** What to do on a system for which there is nothing to install. */
   otherwise?: string;
-  /** Per `${process.platform}-${process.arch}`: the file, and the one folder it unpacks to. */
-  assets: Record<string, { file: string; folder: string; sha256: string }>;
+  /** What else the user needs for it. */
+  needs?: string;
+  /** Per `${process.platform}-${process.arch}`: the file, and the one folder it unpacks to; without a folder, the
+   * file itself is what is installed. */
+  assets: Record<string, { file: string; folder?: string; sha256: string }>;
 }
 
 const kuna = (system: string, sha256: string) => ({
@@ -34,6 +37,11 @@ const wabt = (system: string, sha256: string) => ({
   folder: "wabt-1.0.42",
   sha256,
 });
+
+const JADX = {
+  file: "jadx-headless-mcp-0.8.0-all.jar",
+  sha256: "4b9a01c23845c123c217840182d2b5f2c26a7ca20dec3d08810b310fc80a2372",
+};
 
 export const ENGINES: Record<string, Engine> = {
   // the release that rea 7.2.0 names as verified. The project publishes no checksums: these were taken from it on
@@ -70,11 +78,23 @@ export const ENGINES: Record<string, Engine> = {
       "win32-x64": wabt("windows-x64", "62f1eb2b51aa57cf0f0b8ba333bf2c72a049930aa9c5de01dcad271c4fe48c88"),
     },
   },
+  // the file and the checksum that rea 7.2.0 names; one file for every system
+  jadx: {
+    version: "0.8.0",
+    about: "decompiler for Android apps (1013503897/jadx-headless-mcp, with JADX inside; Apache-2.0)",
+    url: "https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.8.0",
+    program: JADX.file,
+    env: "REA_JADX_MCP_JAR",
+    envIs: "program",
+    needs: "a full JDK, version 17 or newer, on the PATH or in JAVA_HOME; reax does not install Java",
+    assets: { "darwin-arm64": JADX, "darwin-x64": JADX, "linux-arm64": JADX, "linux-x64": JADX, "win32-x64": JADX },
+  },
 };
 
 const folder = (home: string, name: string) => join(home, "engines", `${name}-${ENGINES[name]!.version}`);
 
-const program = (e: Engine) => `${e.program}${process.platform === "win32" ? ".exe" : ""}`;
+const program = (e: Engine) =>
+  process.platform === "win32" && !e.program.endsWith(".jar") ? `${e.program}.exe` : e.program;
 
 /** The installed engine's program, or null. */
 export function engineProgram(home: string, name: string): string | null {
@@ -100,6 +120,7 @@ export interface Installed {
   path: string;
   version: string;
   reused: boolean;
+  needs?: string;
 }
 
 /** `get` is a test seam: the download. */
@@ -110,7 +131,14 @@ export async function installEngine(
 ): Promise<Installed> {
   const e = Object.hasOwn(ENGINES, name) ? ENGINES[name]! : undefined;
   if (!e) throw new CoreError("bad_request", { field: "engine", why: `one of ${Object.keys(ENGINES).join(", ")}` });
-  const done = (path: string, reused: boolean) => ({ engine: name, about: e.about, path, version: e.version, reused });
+  const done = (path: string, reused: boolean) => ({
+    engine: name,
+    about: e.about,
+    path,
+    version: e.version,
+    reused,
+    ...(e.needs ? { needs: e.needs } : {}),
+  });
   const have = engineProgram(home, name);
   if (have) return done(have, true);
   const a = e.assets[`${process.platform}-${process.arch}`];
@@ -130,16 +158,13 @@ export async function installEngine(
   mkdirSync(engines, { recursive: true, mode: 0o700 });
   const work = mkdtempSync(join(engines, ".new-"));
   try {
-    writeFileSync(join(work, a.file), bytes);
-    // Windows' own tar also reads zip files; a tar from Git earlier on the PATH does not
-    const tar =
-      process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-    const r = await runProcess({ program: tar, args: ["-xf", a.file], cwd: work });
-    if (r.code !== 0) throw failed(`tar could not unpack it: ${r.stderr.slice(0, 500)}`);
+    const unpacked = join(work, a.folder ?? "file");
+    if (!a.folder) mkdirSync(unpacked);
+    writeFileSync(join(a.folder ? work : unpacked, a.file), bytes);
+    if (a.folder) await unpack(work, a.file, failed);
     // another install can have finished meanwhile; a folder without its program is what an interrupted removal left
     const now = engineProgram(home, name);
     if (now) return done(now, true);
-    const unpacked = join(work, a.folder);
     if (!existsSync(join(unpacked, program(e)))) throw failed(`${e.program} is not in the unpacked release`);
     try {
       rmSync(folder(home, name), { recursive: true, force: true });
@@ -153,6 +178,14 @@ export async function installEngine(
     rmSync(work, { recursive: true, force: true });
   }
   return done(join(folder(home, name), program(e)), false);
+}
+
+async function unpack(dir: string, file: string, failed: (why: string) => CoreError): Promise<void> {
+  // on Windows its own tar, whichever other one is earlier on the PATH
+  const tar =
+    process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+  const r = await runProcess({ program: tar, args: ["-xf", file], cwd: dir });
+  if (r.code !== 0) throw failed(`tar could not unpack it: ${r.stderr.slice(0, 500)}`);
 }
 
 async function download(url: string): Promise<Uint8Array> {
