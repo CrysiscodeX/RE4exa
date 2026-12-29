@@ -1,5 +1,5 @@
 // Install rehearsal: build core and reax, pack both, check what reax's tarball holds, install the two
-// tarballs into an empty project (offline: neither has other dependencies) and run the installed
+// tarballs into an empty project (offline and without rea, their only other dependency and an optional one) and run the installed
 // `reax` against the same commands run from source. Everything it makes is in one temporary
 // directory, removed at the end, except the packages' git-ignored dist/.
 //   node --conditions=source scripts/install-rehearsal.ts [--reax <tarball>]
@@ -26,9 +26,18 @@ const WIN = process.platform === "win32";
 const FIXTURE = "hello-x86_64-linux-musl-s";
 const STEP_MS = 180_000;
 
-const REQUIRED = ["package.json", "README.md", "bin/reax.mjs", "dist/cli.js", "src/cli.ts", "src/sandbox/landlock.py"];
+const REQUIRED = [
+  "package.json",
+  "README.md",
+  "bin/reax.mjs",
+  "dist/cli.js",
+  "src/cli.ts",
+  "src/sandbox/landlock.py",
+  "skills/leanrea/SKILL.md",
+  "skills/leanrea/LICENSE",
+];
 /** Everything the tarball may hold; the benchmark harness is in src/ but is not shipped. */
-const ALLOWED = /^(package\.json$|README\.md$|bin\/|dist\/(?!bench\/)|src\/(?!bench\/))/;
+const ALLOWED = /^(package\.json$|README\.md$|bin\/|skills\/|dist\/(?!bench\/)|src\/(?!bench\/))/;
 
 /** The environment of every command: this Node first on PATH, a temporary home, and nothing that an
  * outer `npm run` or `--conditions=source` left behind. */
@@ -139,7 +148,11 @@ function rehearse(tmp: string, given: string | undefined): string {
   const coreTgz = buildAndPack(CORE, packed, env);
 
   writeFileSync(join(project, "package.json"), JSON.stringify({ name: "rehearsal", version: "0.0.0", private: true }));
-  run(["npm", "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", coreTgz, reaxTgz], project, env);
+  run(
+    ["npm", "install", "--offline", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", coreTgz, reaxTgz],
+    project,
+    env,
+  );
   copyFileSync(join(REAX, "fixtures", "bin", FIXTURE), join(project, FIXTURE));
 
   const installed = [join(project, "node_modules", ".bin", WIN ? "reax.cmd" : "reax")];
