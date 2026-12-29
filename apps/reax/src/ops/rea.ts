@@ -1,5 +1,5 @@
 // rea's tools as reax operations (src/bridge/rea.ts). Two operations instead of one per tool: the full
-// list of rea's tools with their schemas takes about 3.5 MB, which no client can hold.
+// list of rea's tools with their schemas takes megabytes, which no client can hold.
 import { CoreError } from "@re4exa/core/errors";
 import { CALL_MS, type ReaTool, reaArguments, reaPath, reaSession, saveAnswer } from "../bridge/rea.ts";
 import { PLATFORMS as ALL } from "../ledger/schema.ts";
@@ -165,7 +165,7 @@ export const reaCall: Operation = {
       const r = (await s.request("tools/call", { name: tool, arguments: given }, ms, ctx.signal)) as ReaAnswer;
       const a = answer(r);
       if (r.isError)
-        throw new CoreError("tool_failed", {
+        throw new CoreError("rea_failed", {
           engine: "rea",
           tool,
           why: (typeof a === "string" ? a : JSON.stringify(a)).slice(0, 4000),

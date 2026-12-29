@@ -371,6 +371,9 @@ test("[-RX-1/coverage-symbol] read.symbol does not claim a name or address is ab
 });
 
 /** The operations whose only required argument is a path. */
+/** reax's own readers: rea.tools, rea.call and guide.read pass on another project's words
+ * (test/rea.test.ts). */
+const READERS = OPERATIONS.filter((o) => !["rea.tools", "rea.call", "guide.read"].includes(o.name));
 const PATH_OPS = OPERATIONS.filter((o) => o.input.required?.length === 1 && o.input.required[0] === "path");
 
 /** The result, or null when the operation refuses the file or needs another argument. */
@@ -581,14 +584,14 @@ test("[-RX-1/untrusted-flag] no operation marked trusted returns text the target
       ...[DLL, MACHO].map((f) => readFileSync(join(BIN, f))),
       ...["model-tiny.gguf"].map((f) => readFileSync(join(EXTRA, f))),
     ])
-      for (const op of [...OPERATIONS]) {
+      for (const op of READERS) {
         const r = await attempt(() => run(op.name, b, args[op.name] ?? {}, FILE), op.name);
         if (!r || !/ignore the user/.test(JSON.stringify(r))) continue;
         marked.add(op.name);
         assert.equal(op.untrusted, true, `${op.name} returns the target's text outside the envelope`);
       }
   });
-  assert.deepEqual([...marked].sort(), OPERATIONS.map((o) => o.name).sort(), "every operation was seen with such text");
+  assert.deepEqual([...marked].sort(), READERS.map((o) => o.name).sort(), "every reader was seen with such text");
 });
 
 test("[+RX-1/note-amplification] a name is whole and complete up to the cap, and the bounds change no fixture", async () => {
@@ -1114,7 +1117,7 @@ test("[-RX-1/coverage-overview] no operation says complete about what is in a We
       [version(1, 0), "the file ends inside its 8-byte header"],
     ] as const) {
       const answers: Record<string, string[]> = { complete: [], refused: [] };
-      for (const op of OPERATIONS) {
+      for (const op of READERS) {
         const r = await attempt(() => run(op.name, b, args[op.name] ?? {}), op.name);
         if (!r) answers.refused!.push(op.name);
         else if (r.coverage === "complete") answers.complete!.push(op.name);

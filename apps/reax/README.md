@@ -29,7 +29,7 @@ node apps/reax/bin/reax.mjs --help
 | Part | What it is |
 |---|---|
 | `docs/ledger/limitations/*.jsonl` | The limitation register: every known weakness of rea (112 rows), leanrea (83) and the donor projects whose code or lessons reax takes, pi-durable, absurd, Orca and T3 Code (49). Seeded mechanically from [`docs/profiles`](../../docs/profiles). |
-| `docs/ledger/parity/*.jsonl` | The parity ledger: rea's 46 capability families, its 229 tool names and 6 prompts at 6.8.0, leanrea's capabilities and traps, and reax's own infrastructure rows. |
+| `docs/ledger/parity/*.jsonl` | The parity ledger: rea's 46 capability families, its 229 tool names and 6 prompts at 6.8.0 (the version reax now runs, 7.2.0, has 288), leanrea's capabilities and traps, and reax's own infrastructure rows. |
 | `docs/ledger/phase-map.json` | Which phase's gate each family or tool falls in. Reviewable data. |
 | `docs/ledger/sources/rea-6.8.0-tools.json` | rea's public tool names and annotation hints, captured over MCP `tools/list`. No descriptions, schemas or code. |
 | `scripts/seed-register.ts` | Re-seeds the ledger from the profiles. Keeps triage, marks vanished rows orphaned. |
@@ -125,6 +125,7 @@ dependency, run as its own process), the [Kuna](https://github.com/Noelo-Lab/kun
 
 ```sh
 reax engine install kuna                       # once: downloads the decompiler, checked by its SHA-256
+reax engine install wabt                       # the same for WebAssembly
 reax op rea.tools query=decompile              # find a tool
 reax op rea.tools name=procedure_pseudo_code   # its arguments
 reax op rea.call tool=procedure_pseudo_code open=./program 'arguments={"procedure":"main"}'

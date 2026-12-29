@@ -1,15 +1,15 @@
-// The bridge to rea and the Kuna installer (src/bridge). The rea process is the installed package
+// The bridge to rea and the engine installer (src/bridge). The rea process is the installed package
 // itself. Expected values come from the database made below and from the arguments given.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { isCoreError } from "@re4exa/core/errors";
-import { installKuna, KUNA_ASSETS, kunaBinary } from "../src/bridge/kuna.ts";
+import { ENGINES, engineProgram, installEngine } from "../src/bridge/engines.ts";
 import { closeReaSessions, reaArguments, reaEnv, reaSession } from "../src/bridge/rea.ts";
-import { runOperation } from "../src/ops/registry.ts";
+import { operation, runOperation } from "../src/ops/registry.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "reax-rea-")));
 const workspace = join(root, "w");
@@ -34,7 +34,7 @@ test("rea.tools finds a tool by words, gives one tool's arguments, and pages", a
   const all = await data("rea.tools", { limit: 5 });
   assert.equal(all.items.length, 5);
   assert.equal(all.page.next, 5);
-  assert.ok(all.page.total > 200, `${all.page.total} tools`);
+  assert.ok(all.page.total > 250, `${all.page.total} tools`);
   assert.equal((await data("rea.tools", { query: "sqlite database" })).items[0].name, "inspect_sqlite_database");
   const one = await data("rea.tools", { name: "inspect_sqlite_database" });
   assert.deepEqual(one.input.required, ["path"]);
@@ -48,6 +48,8 @@ test("rea.call runs a tool on a workspace file and says that the answer is rea's
     ctx,
   );
   assert.equal(r.coverage, "partial");
+  assert.equal(operation("rea.call").untrusted, true);
+  assert.equal(operation("rea.call").effect, "exec");
   assert.match(r.limitations[0]!, /reax has not checked it/);
   const s = JSON.stringify(r.data);
   assert.match(s, /CREATE TABLE customer/);
@@ -61,13 +63,18 @@ test("rea.call refuses an unknown tool, a path outside the workspace and argumen
   await fails({ tool: "inspect_sqlite_database", arguments: { path: "../home" } }, "path_outside_workspace");
   await fails({ tool: "inspect_sqlite_database", open: join(root, "..") }, "path_outside_workspace");
   await fails({ tool: "inspect_sqlite_database", arguments: ["t.db"] }, "bad_request");
-  await fails({ tool: "inspect_sqlite_database", arguments: { path: "none.db" } }, "tool_failed");
+  await fails({ tool: "inspect_sqlite_database", arguments: { path: "none.db" } }, "rea_failed");
 });
 
 test("path arguments become absolute, in lists too; the others pass unchanged", () => {
-  const given = { path: "t.db", candidate_paths: ["t.db"], device_path: "/sdcard/x", direction: "up" };
+  const given = { path: "t.db", candidate_paths: ["t.db"], device_path: "/sdcard/x", max_paths: 3 };
   const abs = join(workspace, "t.db");
   assert.deepEqual(reaArguments(workspace, home, given), { ...given, path: abs, candidate_paths: [abs] });
+  // a name reax has never seen is checked like the others
+  assert.throws(
+    () => reaArguments(workspace, home, { some_new_path: join(root, "..") }),
+    (e) => isCoreError(e, "path_outside_workspace"),
+  );
 });
 
 test("rea's environment holds paths and engine settings, and no keys", () => {
@@ -94,21 +101,34 @@ test("a rea process that ended is replaced on the next call, and a cancelled cal
   await assert.rejects(runOperation("rea.call", { tool: "binary_session" }, { ...ctx, signal }), /stopped/);
 });
 
-test("engine install kuna refuses a download that is not the recorded file and leaves nothing behind", {
-  skip: !KUNA_ASSETS[`${process.platform}-${process.arch}`] && "no Kuna build for this machine",
-}, async () => {
-  await assert.rejects(
-    installKuna(home, async () => new Uint8Array([1, 2, 3])),
-    (e) => isCoreError(e, "engine_failed") && /nothing was installed/.test(String(e.detail?.why)),
-  );
-  assert.equal(kunaBinary(home), null);
-  assert.ok(!readdirSync(home).includes("engines"));
-  // an installed one is used as it is, without a download
-  const dir = join(home, "engines", "kuna-1.982");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, process.platform === "win32" ? "kuna.exe" : "kuna"), "");
-  assert.equal((await installKuna(home, () => assert.fail("downloaded"))).reused, true);
-  rmSync(join(home, "engines"), { recursive: true });
+const here = `${process.platform}-${process.arch}`;
+for (const [name, e] of Object.entries(ENGINES))
+  test(`engine install ${name} refuses a download that is not the recorded file and leaves nothing behind`, {
+    skip: !e.assets[here] && `no ${name} build for this machine`,
+  }, async () => {
+    await assert.rejects(
+      installEngine(home, name, async () => new Uint8Array([1, 2, 3])),
+      (x) => isCoreError(x, "engine_failed") && /nothing was installed/.test(String(x.detail?.why)),
+    );
+    assert.equal(engineProgram(home, name), null);
+    assert.ok(!readdirSync(home).includes("engines"));
+    // an installed one is used as it is, without a download, and rea is told where it is
+    const file = join(
+      home,
+      "engines",
+      `${name}-${e.version}`,
+      `${e.program}${process.platform === "win32" ? ".exe" : ""}`,
+    );
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "");
+    assert.equal((await installEngine(home, name, () => assert.fail("downloaded"))).reused, true);
+    assert.equal(reaEnv(home, {})[e.env], e.envIs === "program" ? file : dirname(file));
+    assert.equal(reaEnv(home, { [e.env]: "/mine" })[e.env], "/mine");
+    rmSync(join(home, "engines"), { recursive: true });
+  });
+
+test("engine install names the engines it knows", async () => {
+  await assert.rejects(installEngine(home, "toString"), (x) => isCoreError(x, "bad_request"));
 });
 
 test("guide.read gives leanrea's guide and rea's", async () => {

@@ -10,7 +10,7 @@ declare module "@re4exa/core/errors" {
     sandbox_unavailable: true;
     engine_unavailable: true;
     engine_failed: true;
-    tool_failed: true;
+    rea_failed: true;
     engine_timeout: true;
     engine_cancelled: true;
     engine_output_invalid: true;
@@ -68,7 +68,7 @@ export const REAX_FAILURE_MODES = defineFailureModes({
     message: "The engine this work needs is not installed, or its version is too old",
     fix: "Install it with the line in detail.remediation (reax never installs anything itself), or point reax at it (for LLVM, REAX_LLVM_BIN)",
   },
-  tool_failed: {
+  rea_failed: {
     retryable: false,
     message: "The tool ran and answered that it could not do this",
     fix: "Read detail.why, the tool's own words (untrusted): it names a missing engine, a kind of file it does not read, or a wrong argument. rea.tools with name shows the tool's arguments, and with query finds another one",

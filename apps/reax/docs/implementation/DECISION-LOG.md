@@ -1130,13 +1130,15 @@ Decided by the Orchestrator, without asking the user; commit `06b3736`.
 - **Still in force:** the licences of other people's code, and the limits that the session, the machine or the
   account sets. The Bash hook and the agent files were not changed.
 
-## D-76 (2026-12-29) rea, leanrea and Kuna are merged through a bridge
+## D-76 (2026-12-29) rea, leanrea, Kuna and WABT are merged through a bridge
 - **Decided:** rea runs as its own process behind two operations, `rea.tools` and `rea.call`; leanrea's guide is
-  copied; Kuna is downloaded on request. See [MERGE-PLAN.md](MERGE-PLAN.md).
+  copied; Kuna and WABT are downloaded on request. See [MERGE-PLAN.md](MERGE-PLAN.md).
 - **Why a bridge and not copied code:** all of rea is reachable at once, and an update of rea is a version number.
-- **Why two operations:** rea's own tool list takes 3.5 MB; a client loads the list into every conversation.
-- **New public names:** `rea.tools`, `rea.call`, `guide.read`, `reax engine install kuna`, `REAX_REA`,
-  `tool_failed`. The limit of the tool list goes from 16,384 to 24,576 bytes.
-- **What it costs:** `npm install` brings about 130 more packages (170 MB). They are optional: without them the 21
+- **Why two operations:** rea's own tool list takes megabytes; a client loads the list into every conversation.
+- **New public names:** `rea.tools`, `rea.call`, `guide.read`, `reax engine install kuna|wabt`, `REAX_REA`,
+  `rea_failed`. The limit of the tool list goes from 16,384 to 24,576 bytes.
+- **Version:** 7.2.0, published 2026-12-17, although it is younger than the old two-week rule. 6.8.0 was tried first:
+  `npm audit` listed 2 critical and 5 high holes in its dependencies, and none of these in 7.2.0's.
+- **What it costs:** `npm install` brings about 240 MB more. They are optional: without them the 21
   own operations and leanrea's guide still work.
 - **To undo it:** remove `src/bridge`, `src/ops/rea.ts`, `src/ops/guide.ts`, `skills/` and the dependency.

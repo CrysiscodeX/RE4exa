@@ -8,14 +8,14 @@ into reax, so that reax can use all of it; reconfigure and redesign the features
 
 | Part | Licence | How | State |
 |---|---|---|---|
-| rea 6.8.0 (`rea-agents` on npm) | MIT | an optional npm dependency, run as its own process; `rea.tools` finds one of its 229 tools, `rea.call` runs it | in |
+| rea 7.2.0 (`rea-agents` on npm) | MIT | an optional npm dependency, run as its own process; `rea.tools` finds one of its 288 tools, `rea.call` runs it | in |
 | leanrea (commit 09ba4aa) | MIT | its guide is copied to `apps/reax/skills/leanrea/` with its licence; `guide.read` returns it | in |
 | Kuna 1.982 (decompiler, derived from Ghidra) | Apache-2.0 | `reax engine install kuna` downloads the pinned release, checks its SHA-256 and keeps it in the reax home; rea finds it there | in |
-| WABT (WebAssembly) | Apache-2.0 | the same `engine install` | next |
+| WABT 1.0.42 (WebAssembly tools) | Apache-2.0 | `reax engine install wabt`, the same way; no build for Intel Macs | in |
 | JADX and Apktool (Android) | Apache-2.0 | the same; needs Java | next |
 | Ghidra (second decompiler) | Apache-2.0 | already passed on: set `GHIDRA_INSTALL_DIR` | works through rea, not tried here |
 | Rizin, GDB, tshark, sigrok | LGPL, GPL | separate programs the user installs; rea calls them; never linked or copied | not tried here |
-| Frida, Android devices | wxWindows, Apache-2.0 | through rea; needs a device or a running program | not tried here |
+| Frida, Android devices | wxWindows, Apache-2.0 | through rea; needs a device or a running program | not tried here; Frida also needs its install script, which `npm ci --ignore-scripts` skips |
 | IDA, Hopper, JEB | commercial | through rea, with the user's own licence | not tried here |
 
 ## What was tried (Linux, x86-64, 2026-12-29)
@@ -33,12 +33,16 @@ program.
 - reax does not check rea's answers. `rea.call` says so in every result and reports `partial`.
 - `rea.call` can run programs and reach devices or the network when the tool does. It runs outside reax's
   sandbox. File arguments must be inside the workspace or in the folder where rea unpacked something;
-  `executable_path`, `source_paths` and paths on a device or in a JEB project are passed on unchecked.
+  the program to start (`executable_path`) and paths on a device or inside an app are passed on unchecked.
+- Only a few of the 288 tools were tried. Many need a Mac, a device or an engine that is not installed.
+- rea answers with a summary when an answer is over 32 KiB, and names the next call for the rest. That works in one
+  `reax mcp` session; `reax op` asks for the whole answer instead.
+- rea keeps its own cache in the user's cache folder (`~/.cache/rea` on Linux), outside the reax home.
 - API keys and tokens in the environment are not passed on to rea.
 
 ## Next, in order
 
-1. `engine install` for WABT, JADX and Apktool; try an Android app and a WebAssembly file.
+1. `engine install` for JADX and Apktool; try an Android app.
 2. `reax doctor` shows which engines are there and which of rea's tools wait for one.
 3. Assay gets the three new operations.
 4. The redesign: which tools stay, which are grouped, and which of the suspended rules come back.

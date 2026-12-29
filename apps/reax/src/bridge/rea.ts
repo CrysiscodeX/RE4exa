@@ -11,7 +11,7 @@ import { resolveInWorkspace } from "@re4exa/core/mcp/paths";
 import { spawnProcess } from "@re4exa/core/vendor/orca-process-host/run-process";
 import "../errors.ts";
 import { reaxHome } from "../pm/db.ts";
-import { kunaBinary } from "./kuna.ts";
+import { engineEnv } from "./engines.ts";
 
 export interface ReaTool {
   name: string;
@@ -64,8 +64,8 @@ export function reaEnv(home: string, env = process.env): Record<string, string> 
   for (const [k, v] of Object.entries(env)) if (v !== undefined && KEEP.test(k)) out[k] = v;
   const tmp = join(home, "rea", "tmp");
   for (const k of ["TMPDIR", "TMP", "TEMP"]) out[k] = tmp;
-  const kuna = kunaBinary(home);
-  if (kuna && !out.REA_KUNA_COMMAND) out.REA_KUNA_COMMAND = kuna;
+  // the user's own setting for an engine comes before the installed one
+  for (const [k, v] of Object.entries(engineEnv(home))) out[k] ||= v;
   // rea starts helpers with `node`: they must be this one
   const path = Object.keys(out).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
   out[path] = [dirname(process.execPath), out[path]].filter(Boolean).join(delimiter);
@@ -244,13 +244,14 @@ export function closeReaSessions(): void {
   sessions.clear();
 }
 
-/** Arguments of rea's tools that name a file or folder on this machine. rea takes absolute paths;
- * reax takes them relative to the workspace too, and refuses the ones outside it. Not here, and passed
- * on as they are: device_path (on the phone), source_paths (inside an application), unit_path and
- * parent_unit_path (inside a JEB project), executable_path and expected_server_path (a browser or
- * program, which is rarely inside the workspace). */
-const PATH_ARGS = new Set(
-  "path output_directory working_directory root roots binary_path glue_paths candidate_paths manifest_path capture_path additional_paths local_path apk_path input_path application_path application_root left_module_path right_module_path snapshot_path filesystem_observation_paths left_bundle_path right_bundle_path".split(
+/** Arguments of rea's tools named like a path are files or folders on this machine: rea takes them
+ * absolute, reax takes them relative to the workspace too, and refuses the ones outside it. These are
+ * the exceptions, passed on as they are: a path on a phone or a build computer, inside an application or
+ * a JEB project, the name of an archive's root, and a browser or program, which is rarely inside the
+ * workspace. */
+const PATH_ARG = /(^|_)(paths?|directory|roots?)$/;
+const NOT_HERE = new Set(
+  "device_path state_paths source_paths roots root unit_path parent_unit_path executable_path expected_server_path".split(
     " ",
   ),
 );
@@ -271,7 +272,9 @@ export function reaPath(workspace: string, home: string, p: string): string {
 export function reaArguments(workspace: string, home: string, args: Record<string, unknown>): Record<string, unknown> {
   const fix = (v: unknown): unknown =>
     typeof v === "string" ? reaPath(workspace, home, v) : Array.isArray(v) ? v.map(fix) : v;
-  return Object.fromEntries(Object.entries(args).map(([k, v]) => [k, PATH_ARGS.has(k) ? fix(v) : v]));
+  return Object.fromEntries(
+    Object.entries(args).map(([k, v]) => [k, PATH_ARG.test(k) && !NOT_HERE.has(k) ? fix(v) : v]),
+  );
 }
 
 /** Keep an answer that is too long for one result: the path of the file it was written to. */
