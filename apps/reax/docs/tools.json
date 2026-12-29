@@ -784,7 +784,7 @@
      "open": {
       "type": "string",
       "maxLength": 4096,
-      "description": "File to open first (it stays open for later calls)"
+      "description": "File to open first (it stays open; name it again when several calls run at once)"
      },
      "timeout_ms": {
       "type": "integer",

@@ -596,7 +596,7 @@ Effect: exec. Cost: deep. Output from the target is untrusted (inside the untrus
 |---|---|---|---|---|
 | `tool` | string (≤ 100 chars) | yes |  | The tool's name, from rea.tools |
 | `arguments` | object | no |  | Its arguments; paths are relative to the workspace |
-| `open` | string (≤ 4096 chars) | no |  | File to open first (it stays open for later calls) |
+| `open` | string (≤ 4096 chars) | no |  | File to open first (it stays open; name it again when several calls run at once) |
 | `timeout_ms` | integer (≥ 1000, ≤ 1800000) | no | `120000` |  |
 
 Example: Read a program's build notes with rea.

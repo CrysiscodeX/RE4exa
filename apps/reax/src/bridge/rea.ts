@@ -87,6 +87,7 @@ export class ReaSession {
   #parts: string[] = [];
   #held = 0;
   #stderr = "";
+  #turn: Promise<unknown> = Promise.resolve();
 
   constructor(workspace: string, home: string) {
     const pkg = reaPackage();
@@ -173,6 +174,14 @@ export class ReaSession {
 
   #send(m: object): void {
     this.#child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
+  }
+
+  /** Run `work` after the work before it has ended. rea has one opened target, so opening a file and
+   * asking about it must not be mixed with another call's. */
+  inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const mine = this.#turn.then(work);
+    this.#turn = mine.catch(() => {});
+    return mine;
   }
 
   request(method: string, params: object, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {

@@ -56,6 +56,13 @@ test("rea.call runs a tool on a workspace file and says that the answer is rea's
   assert.match(s, /Ada/);
 });
 
+test("calls made at the same time each get the answer about the file they opened", async () => {
+  const names = Array.from({ length: 6 }, (_, i) => `f${i}.js`);
+  for (const n of names) writeFileSync(join(workspace, n), `module.exports = ${JSON.stringify(n)};\n`);
+  const answers = await Promise.all(names.map((open) => data("rea.call", { tool: "inspect_artifact", open })));
+  for (const [i, a] of answers.entries()) assert.equal(a.result.subject.name, names[i]);
+});
+
 test("rea.call refuses an unknown tool, a path outside the workspace and arguments that are no object", async () => {
   const fails = (args: object, code: Parameters<typeof isCoreError>[1]) =>
     assert.rejects(runOperation("rea.call", args, ctx), (e) => isCoreError(e, code) || assert.fail(String(e)));

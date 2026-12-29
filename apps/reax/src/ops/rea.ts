@@ -135,7 +135,11 @@ export const reaCall: Operation = {
     properties: {
       tool: { type: "string", maxLength: 100, description: "The tool's name, from rea.tools" },
       arguments: { type: "object", description: "Its arguments; paths are relative to the workspace" },
-      open: { type: "string", maxLength: 4096, description: "File to open first (it stays open for later calls)" },
+      open: {
+        type: "string",
+        maxLength: 4096,
+        description: "File to open first (it stays open; name it again when several calls run at once)",
+      },
       timeout_ms: { type: "integer", minimum: 1000, maximum: 1_800_000, default: CALL_MS },
     },
     required: ["tool"],
@@ -173,8 +177,11 @@ export const reaCall: Operation = {
       return a;
     };
     const given = reaArguments(ctx.workspace, home, (args.arguments ?? {}) as Record<string, unknown>);
-    if (args.open !== undefined) await call("open_binary", { path: reaPath(ctx.workspace, home, String(args.open)) });
-    const a = await call(name, given);
+    const target = args.open === undefined ? null : reaPath(ctx.workspace, home, String(args.open));
+    const a = await s.inTurn(async () => {
+      if (target) await call("open_binary", { path: target });
+      return call(name, given);
+    });
     const limitations = ["this is rea's answer: reax has not checked it; rea states its own limits inside it"];
     const text = JSON.stringify(a);
     let result = a;
