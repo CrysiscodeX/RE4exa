@@ -1141,4 +1141,8 @@ Decided by the Orchestrator, without asking the user; commit `06b3736`.
   `npm audit` listed 2 critical and 5 high holes in its dependencies, and none of these in 7.2.0's.
 - **What it costs:** `npm install` brings about 240 MB more. They are optional: without them the 21
   own operations and leanrea's guide still work.
+- **Licences:** rea is MIT and ships its own dependencies with their notices; two of them are under the LGPL
+  (`frida`, with the wxWindows exception, and `openpgp`). They are loaded in rea's process, never in reax's.
+- **CI:** the list of parts (SBOM) is made from the lockfile, because npm refuses to list rea's bundled packages from
+  the disk.
 - **To undo it:** remove `src/bridge`, `src/ops/rea.ts`, `src/ops/guide.ts`, `skills/` and the dependency.

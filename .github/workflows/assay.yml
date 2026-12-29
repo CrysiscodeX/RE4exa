@@ -88,7 +88,7 @@ jobs:
       - name: SBOM (Assay and what it ships with, core and reax)
         working-directory: .
         run: |
-          npm sbom --workspace assay --sbom-format cyclonedx --omit dev > apps/assay/sbom.cdx.json
+          npm sbom --workspace assay --sbom-format cyclonedx --omit dev --package-lock-only > apps/assay/sbom.cdx.json
           node -e "const n=JSON.parse(require('fs').readFileSync('apps/assay/sbom.cdx.json','utf8')).components.map(c=>c.name); for(const want of ['assay','core','reax']) if(!n.includes(want)){console.error('SBOM is missing '+want); process.exit(1)}"
       - name: Build and install rehearsal (pack core, reax and Assay, install the three tarballs, run the installed CLI)
         run: node --conditions=source --disable-warning=ExperimentalWarning scripts/install-rehearsal.ts
